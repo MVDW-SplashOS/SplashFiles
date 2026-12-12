@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse and organize your files
+Exec=splash-files %U
+Icon=com.splashos.Files
+Terminal=false
+Categories=GTK;System;FileTools;FileManager;
+Keywords=folder;manager;explore;disk;copy;trash;usb;
+MimeType=inode/directory;
+StartupNotify=true

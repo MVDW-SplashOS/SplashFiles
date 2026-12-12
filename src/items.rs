@@ -1,0 +1,152 @@
+//! The files as the views show them: icons, thumbnails, order.
+
+use gtk::{gdk, gdk_pixbuf, gio, glib, prelude::*};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::icon,standard::content-type,time::modified";
+
+/// Larger pictures keep their plain icon.
+const MAX_PICTURE: i64 = 60 << 20;
+
+pub fn path(i: &gio::FileInfo) -> Option<PathBuf> {
+    i.attribute_object("standard::file").and_downcast::<gio::File>()?.path()
+}
+
+pub fn is_dir(i: &gio::FileInfo) -> bool {
+    i.file_type() == gio::FileType::Directory
+}
+
+/// A file outside a folder listing: out of the trash, or found.
+pub fn info(p: &Path) -> Option<gio::FileInfo> {
+    let f = gio::File::for_path(p);
+    // what a broken link is, when there is nothing behind it
+    let i = f
+        .query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
+        .or_else(|_| f.query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE))
+        .ok()?;
+    i.set_attribute_object("standard::file", &f);
+    Some(i)
+}
+
+pub fn modified(i: &gio::FileInfo) -> i64 {
+    i.attribute_uint64("time::modified") as i64
+}
+
+pub fn kind(i: &gio::FileInfo) -> String {
+    if is_dir(i) { "Folder".into() } else { i.content_type().map(|t| gio::content_type_get_description(&t).into()).unwrap_or_default() }
+}
+
+/// "Today 14:05", "12 Dec", "12 Dec 2024".
+pub fn when(unix: i64) -> String {
+    let (Ok(t), Ok(now)) = (glib::DateTime::from_unix_local(unix), glib::DateTime::now_local()) else { return String::new() };
+    let days = |t: &glib::DateTime| t.year() * 366 + t.day_of_year();
+    let f = match days(&now) - days(&t) {
+        0 => "Today %H:%M",
+        1 => "Yesterday %H:%M",
+        _ if t.year() == now.year() => "%-d %b",
+        _ => "%-d %b %Y",
+    };
+    t.format(f).map(Into::into).unwrap_or_default()
+}
+
+/// file2 before file10, upper and lower case together.
+pub fn by_name(a: &gio::FileInfo, b: &gio::FileInfo) -> gtk::Ordering {
+    thread_local! { static KEYS: RefCell<HashMap<glib::GString, glib::FilenameCollationKey>> = RefCell::default(); }
+    KEYS.with_borrow_mut(|keys| {
+        if keys.len() > 50_000 {
+            keys.clear();
+        }
+        let (a, b) = (a.display_name(), b.display_name());
+        for n in [&a, &b] {
+            if !keys.contains_key(n) {
+                keys.insert(n.clone(), glib::FilenameCollationKey::from(n.as_str()));
+            }
+        }
+        keys[&a].cmp(&keys[&b]).then(a.cmp(&b)).into()
+    })
+}
+
+/// Small pictures of pictures, made two at a time.
+#[derive(Default)]
+pub struct Thumbnails {
+    /// by path: the time of the file, and None when it has no picture
+    done: RefCell<HashMap<PathBuf, (i64, Option<gdk::Texture>)>>,
+    queue: RefCell<VecDeque<(PathBuf, i64, glib::WeakRef<gtk::Image>)>>,
+    running: Cell<u32>,
+}
+
+struct Pixels {
+    data: Vec<u8>,
+    width: i32,
+    height: i32,
+    stride: usize,
+    alpha: bool,
+}
+
+fn load(p: &Path) -> Option<Pixels> {
+    let b = gdk_pixbuf::Pixbuf::from_file_at_scale(p, 256, 256, true).ok()?;
+    let b = b.apply_embedded_orientation().unwrap_or(b);
+    Some(Pixels { data: b.read_pixel_bytes().to_vec(), width: b.width(), height: b.height(), stride: b.rowstride() as usize, alpha: b.has_alpha() })
+}
+
+impl Thumbnails {
+    /// The icon now, the picture when it is there. The image's name says
+    /// which file it is for: views use their images again.
+    pub fn show(self: &Rc<Self>, i: &gio::FileInfo, image: &gtk::Image) {
+        match i.icon() {
+            Some(icon) => image.set_from_gicon(&icon),
+            None => image.set_icon_name(Some("text-x-generic")),
+        }
+        image.remove_css_class("thumbnail");
+        let Some(p) = path(i) else { return };
+        image.set_widget_name(&p.to_string_lossy());
+        if is_dir(i) || i.size() > MAX_PICTURE || !i.content_type().is_some_and(|t| t.starts_with("image/")) {
+            return;
+        }
+        let time = modified(i);
+        if let Some((_, t)) = self.done.borrow().get(&p).filter(|(at, _)| *at == time) {
+            if let Some(t) = t {
+                image.set_paintable(Some(t));
+                image.add_css_class("thumbnail");
+            }
+            return;
+        }
+        self.queue.borrow_mut().push_back((p, time, image.downgrade()));
+        self.next();
+    }
+
+    fn next(self: &Rc<Self>) {
+        while self.running.get() < 2 {
+            let Some((p, time, image)) = self.queue.borrow_mut().pop_front() else { return };
+            // scrolled away before its turn
+            if image.upgrade().is_none_or(|i| i.widget_name().as_str() != p.to_string_lossy()) {
+                continue;
+            }
+            self.running.set(self.running.get() + 1);
+            let this = self.clone();
+            glib::spawn_future_local(async move {
+                let q = p.clone();
+                let pixels = gio::spawn_blocking(move || load(&q)).await.ok().flatten();
+                let texture = pixels.map(|x| {
+                    let f = if x.alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+                    gdk::MemoryTexture::new(x.width, x.height, f, &glib::Bytes::from_owned(x.data), x.stride).upcast::<gdk::Texture>()
+                });
+                if let (Some(i), Some(t)) = (image.upgrade().filter(|i| i.widget_name().as_str() == p.to_string_lossy()), &texture) {
+                    i.set_paintable(Some(t));
+                    i.add_css_class("thumbnail");
+                }
+                let mut done = this.done.borrow_mut();
+                if done.len() > 2000 {
+                    done.clear();
+                }
+                done.insert(p, (time, texture));
+                drop(done);
+                this.running.set(this.running.get() - 1);
+                this.next();
+            });
+        }
+    }
+}

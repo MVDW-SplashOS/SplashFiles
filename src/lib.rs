@@ -1,0 +1,11 @@
+pub mod dialogs;
+pub mod find;
+pub mod folder;
+pub mod gui;
+pub mod items;
+pub mod ops;
+pub mod places;
+pub mod trash;
+pub mod ui;
+
+pub const APP_ID: &str = "com.splashos.Files";

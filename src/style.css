@@ -1,0 +1,11 @@
+.grid-item { padding: 8px 6px; }
+.grid-item label { font-size: 10pt; }
+.thumbnail { border-radius: 6px; }
+gridview > child, columnview listview > row { border-radius: 10px; }
+gridview { padding: 10px; }
+.path button { padding: 2px 8px; min-height: 26px; font-weight: normal; }
+.path button.current { font-weight: 700; }
+.status { background: var(--popover-bg-color, @popover_bg_color); border-radius: 10px; padding: 5px 10px; margin: 10px; font-size: 9pt; box-shadow: 0 1px 4px alpha(black, 0.25); }
+.job { padding: 8px 12px; }
+.section { font-size: 9pt; font-weight: 700; opacity: 0.6; margin: 12px 12px 4px 12px; }
+row:drop(active), gridview > child:drop(active), .drop:drop(active) { box-shadow: inset 0 0 0 2px var(--accent-color, @accent_color); }

@@ -1,0 +1,79 @@
+# Files
+
+The SplashOS file manager, written in Rust with GTK 4 and libadwaita, after
+GNOME Files (Nautilus). The code is new.
+
+- **Grid and list**, small pictures of pictures, sorting, hidden files,
+  folders that keep themselves up to date.
+- **Copy and move** by clipboard (also with other file managers) and by
+  dragging. Names that are taken are asked about before anything starts:
+  skip, keep both or replace; folders are merged. Progress, and Stop.
+- **Undo** for moving, renaming and the trash.
+- **Trash**: of the home folder and of other drives, restoring to where
+  things were.
+- **Search** by name below the folder: just start typing.
+- **Drives** open and eject through UDisks; bookmarks are shared with the
+  file dialogs of other apps.
+- **Archives** through `bsdtar`: Extract and Compress.
+- Open With, properties with permissions, Open in Terminal (Ghostty).
+
+Programs and `.desktop` files are never started from here, only opened as
+the files they are.
+
+Not there yet: network folders (they need GVfs, which SplashOS does not
+have), tabs, searching inside files, and thumbnails of anything but pictures.
+
+| File | What |
+|------|------|
+| `src/ops.rs` | copying, moving, renaming, deleting |
+| `src/trash.rs` | reading, restoring and emptying the trash |
+| `src/places.rs` | the sidebar: folders, bookmarks, drives |
+| `src/find.rs` | search |
+| `src/folder.rs` | a folder that follows its changes |
+| `src/items.rs` | icons, thumbnails, order |
+| `src/dialogs.rs` | questions, properties, archives |
+| `src/gui.rs` | the window |
+
+| Key | |
+|-----|-|
+| Ctrl+L | type a path |
+| Alt+Up, Alt+Left, Alt+Right | up, back, forward |
+| F2, Delete, Shift+Delete | rename, trash, delete for good |
+| Ctrl+H, Ctrl+D | hidden files, bookmark |
+| Ctrl+Shift+N | new folder |
+
+## Building
+
+```sh
+cargo build --release
+```
+
+Needs GTK 4.12+ and libadwaita 1.5+. On SplashOS that libadwaita is
+[SplashAdwaita](https://github.com/MVDW-SplashOS/SplashAdwaita), a drop-in
+replacement: the app gets the SplashOS look from it without any code of its
+own. To see that look on another distribution, build against SplashShell's
+`.devdeps` (see its README).
+
+`packaging/` is the SplashBuilder recipe. `.github/workflows/package.yml`
+publishes the source tarball with the vendored crates as
+`v<version>`. For `configuration/upstream-sources.yml`:
+
+```yaml
+splash_files:
+  url: "https://github.com/MVDW-SplashOS/SplashFiles/releases/download/v{VERSION}/splash_files-{VERSION}.tar.xz"
+  subdir: true
+```
+
+## Tests
+
+```sh
+cargo test --lib
+env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test --test gui
+```
+
+The GUI test opens the real window; without unsetting `WAYLAND_DISPLAY` it
+would open on your own desktop. `SPLASH_SHOTS=<dir>` saves pictures of it.
+
+## License
+
+GPL-3.0-or-later.
