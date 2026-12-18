@@ -2,7 +2,10 @@
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use splash_files::chooser::{self, Answer, Choice, Filter, Mode, Request};
 use splash_files::gui::{self, Place, Window};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use splash_files::ui;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -268,8 +271,122 @@ fn main() {
     w.window.destroy();
     settle(200);
     assert!(app.windows().is_empty());
+
+    // the file chooser (SplashOS's, for xdg-desktop-portal)
+    let _ = std::fs::remove_dir_all(home.join("all"));
+    let _ = std::fs::remove_file(home.join("all.zip"));
+    let got: Rc<RefCell<Option<Answer>>> = Rc::default();
+    let chooser = |request: Request| {
+        let g = got.clone();
+        let w = Window::chooser(&app, request, Box::new(move |a| *g.borrow_mut() = Some(a)));
+        w.window.present();
+        settle(700);
+        w
+    };
+    let pictures = Filter { name: "Pictures".into(), rules: vec![(0, "*.png".into())] };
+    let mut open = Request::new(Mode::Open, "Upload a Picture");
+    open.filters = vec![pictures.clone(), Filter { name: "All Files".into(), rules: vec![(0, "*".into())] }];
+    let w = chooser(open);
+    assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures", "sunset.png"]);
+    shot(&w.window, "chooser-open");
+    pick(&w, &["sunset.png"]);
+    w.chooser_state().unwrap().accept.emit_clicked();
+    settle(300);
+    assert_eq!(got.borrow_mut().take(), Some(Answer::Chosen { paths: vec![home.join("sunset.png")], choices: vec![], filter: Some(pictures) }));
+    assert!(app.windows().is_empty());
+
+    // Save: the name, a question of the app, and Replace for a name that is taken
+    let mut save = Request::new(Mode::Save, "");
+    save.current_name = Some("notes 2.txt".into());
+    save.choices = vec![Choice { id: "bom".into(), label: "Add a _BOM".into(), options: vec![], selected: "true".into() }];
+    let w = chooser(save);
+    shot(&w.window, "chooser-save");
+    w.chooser_accept();
+    settle(300);
+    assert!(got.borrow().is_none(), "it asks first");
+    answer(&w, None, "replace");
+    assert_eq!(got.borrow_mut().take(), Some(Answer::Chosen { paths: vec![home.join("notes 2.txt")], choices: vec![("bom".into(), "true".into())], filter: None }));
+
+    // a folder: only folders show; nothing picked is the folder on display
+    let w = chooser(Request::new(Mode::Folder, ""));
+    assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures"]);
+    w.go(Place::Folder(home.join("Music")));
+    settle(300);
+    w.chooser_accept();
+    settle(200);
+    assert!(matches!(got.borrow_mut().take(), Some(Answer::Chosen { paths, .. }) if paths == [home.join("Music")]));
+
+    // closing is Cancel
+    let w = chooser(Request::new(Mode::OpenMultiple, ""));
+    w.window.close();
+    settle(200);
+    assert_eq!(got.borrow_mut().take(), Some(Answer::Cancelled));
+    let left: Vec<String> = app.windows().iter().map(|w| w.title().unwrap_or_default().to_string()).collect();
+    assert!(left.is_empty(), "windows left: {left:?}");
+
+    // over D-Bus, as xdg-desktop-portal asks
+    chooser::serve(&app);
+    settle(300);
+    let conn = app.dbus_connection().expect("a session bus");
+    let call = |method: &str, options: HashMap<String, glib::Variant>| {
+        let reply: Rc<RefCell<Option<glib::Variant>>> = Rc::default();
+        let r = reply.clone();
+        let handle = format!("/org/freedesktop/portal/desktop/request/1_1/{}", method.to_lowercase());
+        conn.call(
+            Some(chooser::BUS_NAME),
+            chooser::OBJECT_PATH,
+            "org.freedesktop.impl.portal.FileChooser",
+            method,
+            Some(&(glib::variant::ObjectPath::try_from(handle.as_str()).unwrap(), "org.example.App", "", "Pick One", options).to_variant()),
+            Some(glib::VariantTy::new("(ua{sv})").unwrap()),
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            move |v| *r.borrow_mut() = Some(v.expect("a reply")),
+        );
+        settle(800);
+        (reply, handle)
+    };
+    let folder = {
+        let mut b = home.join("Documents").into_os_string().into_encoded_bytes();
+        b.push(0);
+        glib::Variant::array_from_fixed_array(&b)
+    };
+    let (reply, _) = call("OpenFile", HashMap::from([("current_folder".to_string(), folder)]));
+    let win = app.windows().into_iter().next().expect("a chooser window");
+    assert_eq!(win.title().unwrap(), "Pick One");
+    let grid = find::<gtk::GridView>(win.upcast_ref(), &|_| true).unwrap();
+    let model = grid.model().and_downcast::<gtk::MultiSelection>().unwrap();
+    let at = (0..model.n_items()).find(|i| model.item(*i).and_downcast::<gio::FileInfo>().unwrap().display_name() == "letter.txt").unwrap();
+    model.select_item(at, true);
+    find::<gtk::Button>(win.upcast_ref(), &|b| b.label().as_deref() == Some("Open")).unwrap().emit_clicked();
+    settle(300);
+    let (response, results) = reply.borrow().as_ref().unwrap().get::<(u32, HashMap<String, glib::Variant>)>().unwrap();
+    assert_eq!(response, 0);
+    assert_eq!(results["uris"].get::<Vec<String>>().unwrap(), [gio::File::for_path(home.join("Documents/letter.txt")).uri().to_string()]);
+    // the app gives up: the portal closes the request
+    let (reply, handle) = call("SaveFile", HashMap::new());
+    assert_eq!(app.windows().len(), 1);
+    conn.call(Some(chooser::BUS_NAME), &handle, "org.freedesktop.impl.portal.Request", "Close", None, None, gio::DBusCallFlags::NONE, -1, gio::Cancellable::NONE, |r| r.map(|_| ()).expect("closed"));
+    settle(400);
+    assert_eq!(reply.borrow().as_ref().unwrap().get::<(u32, HashMap<String, glib::Variant>)>().unwrap().0, 1);
+    assert!(app.windows().is_empty());
     let _ = std::fs::remove_dir_all(home);
     println!("gui: all passed");
+}
+
+fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget, want: &dyn Fn(&T) -> bool) -> Option<T> {
+    if let Some(t) = w.downcast_ref::<T>().filter(|t| want(t)) {
+        return Some(t.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        if let Some(t) = find(&x, want) {
+            return Some(t);
+        }
+        c = x.next_sibling();
+    }
+    None
 }
 
 fn find_toggle(w: &gtk::Widget, icon: &str) -> Option<gtk::ToggleButton> {

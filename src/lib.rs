@@ -1,3 +1,4 @@
+pub mod chooser;
 pub mod dialogs;
 pub mod find;
 pub mod folder;

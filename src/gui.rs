@@ -1,6 +1,8 @@
 //! The window: places at the side, a folder, search results or the trash
 //! beside them.
 
+mod chooser_ui;
+
 use crate::dialogs;
 use crate::find;
 use crate::folder::Folder;
@@ -104,7 +106,12 @@ pub struct Window {
     bookmarks: Bookmarks,
     searching: RefCell<Arc<AtomicBool>>,
     watches: RefCell<Vec<gio::FileMonitor>>,
-
+    /// above the places: "Files", or what a chooser is for
+    side_title: adw::WindowTitle,
+    /// chooser mode: which files show
+    shown: Rc<RefCell<chooser_ui::Shown>>,
+    /// chooser mode: the request and its bar
+    chooser: RefCell<Option<Rc<chooser_ui::State>>>,
 }
 
 /// What a row of the sidebar leads to.
@@ -120,8 +127,11 @@ impl Window {
         let hidden = Rc::new(Cell::new(settings.bool("hidden", false)));
 
         // ---- the model: filter, order, selection ----
-        let h = hidden.clone();
-        let filter = gtk::CustomFilter::new(move |o| h.get() || o.downcast_ref::<gio::FileInfo>().is_some_and(|i| !i.is_hidden()));
+        let (h, shown) = (hidden.clone(), Rc::new(RefCell::new(chooser_ui::Shown::default())));
+        let s = shown.clone();
+        let filter = gtk::CustomFilter::new(move |o| {
+            o.downcast_ref::<gio::FileInfo>().is_some_and(|i| (h.get() || !i.is_hidden()) && s.borrow().lets_through(i))
+        });
         let filtered = gtk::FilterListModel::new(None::<gio::ListStore>, Some(filter.clone()));
         let folders = gtk::CustomSorter::new(|a, b| {
             let dir = |o: &glib::Object| o.downcast_ref::<gio::FileInfo>().is_some_and(items::is_dir);
@@ -214,7 +224,8 @@ impl Window {
         sidebar.add_css_class("navigation-sidebar");
         let jobs = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let side = adw::ToolbarView::new();
-        side.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Files", "")).build());
+        let side_title = adw::WindowTitle::new("Files", "");
+        side.add_top_bar(&adw::HeaderBar::builder().title_widget(&side_title).build());
         side.set_content(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&sidebar).build()));
         side.add_bottom_bar(&jobs);
         let split = adw::OverlaySplitView::builder().sidebar(&side).content(&content).min_sidebar_width(200.0).max_sidebar_width(230.0).build();
@@ -235,6 +246,7 @@ impl Window {
             thumbs: Rc::default(), settings: RefCell::new(settings), hidden,
             place: RefCell::new(start.clone()), back: RefCell::default(), forward: RefCell::default(), wanted: RefCell::default(), trashed: RefCell::default(), open: RefCell::default(), undo: RefCell::default(), undo_toast: RefCell::default(), targets: RefCell::default(),
             bookmarks: Bookmarks::open(&glib::user_config_dir()), searching: RefCell::default(), watches: RefCell::default(),
+            side_title, shown, chooser: RefCell::default(),
         });
         w.fill_views(&order);
         w.actions();
@@ -947,9 +959,13 @@ impl Window {
         };
         self.status.set_label(&text);
         self.status.set_visible(any);
+        self.chooser_selection_changed();
     }
 
     fn open_selected(self: &Rc<Self>) {
+        if self.chooser.borrow().is_some() {
+            return self.chooser_activated();
+        }
         let s = self.selected_infos();
         if self.is_trash() {
             return self.say("Restore it to open it");

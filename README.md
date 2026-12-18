@@ -17,6 +17,12 @@ GNOME Files (Nautilus). The code is new.
 - **Archives** through `bsdtar`: Extract and Compress.
 - Open With, properties with permissions, Open in Terminal (Ghostty).
 
+- **The file chooser of SplashOS**: apps that ask the desktop portal for
+  a file (every Flatpak app, and GTK and Qt apps on SplashOS) get a Files
+  window with a bar below: the name to save as, the file types, the app's
+  own questions (a list, or a check box) and its Open or Save button.
+  Opening a file picks it; a name that is taken is asked about first.
+
 Programs and `.desktop` files are never started from here, only opened as
 the files they are.
 
@@ -32,6 +38,8 @@ have), tabs, searching inside files, and thumbnails of anything but pictures.
 | `src/folder.rs` | a folder that follows its changes |
 | `src/items.rs` | icons, thumbnails, order |
 | `src/dialogs.rs` | questions, properties, archives |
+| `src/chooser.rs` | the portal backend: requests and answers over D-Bus |
+| `src/gui/chooser_ui.rs` | the window as a file chooser |
 | `src/gui.rs` | the window |
 
 | Key | |
@@ -53,6 +61,18 @@ Needs GTK 4.12+ and libadwaita 1.5+. On SplashOS that libadwaita is
 replacement: the app gets the SplashOS look from it without any code of its
 own. To see that look on another distribution, build against SplashShell's
 `.devdeps` (see its README).
+
+### The file chooser
+
+`splash-files --portal` serves `org.freedesktop.impl.portal.FileChooser`
+(OpenFile, SaveFile, SaveFiles, and Close on each request) as
+`org.freedesktop.impl.portal.desktop.splashfiles`. D-Bus starts it
+(`data/org.freedesktop.impl.portal.desktop.splashfiles.service`), and it
+quits a minute after its last chooser closed. xdg-desktop-portal finds it
+through `data/splashfiles.portal`; SplashOS's `splashos-portals.conf` says
+`org.freedesktop.impl.portal.FileChooser=splashfiles`. The parent window
+is not used yet: the chooser is a window of its own, not attached to the
+app's.
 
 `packaging/` is the SplashBuilder recipe. `.github/workflows/package.yml`
 publishes the source tarball with the vendored crates as
