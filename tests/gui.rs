@@ -206,6 +206,16 @@ fn main() {
     pick(&w, &["Archive plan.md", "notes 10.txt"]);
     act(&w.window, "win.trash", None);
     settle(600);
+    // the icon on the desktop opens the trash itself
+    let windows = || app.windows().len();
+    let before = windows();
+    gui::activate(&app, &[gio::File::for_uri("trash:///")]);
+    settle(300);
+    assert_eq!(windows(), before + 1, "one window, not the home folder too");
+    let new = app.windows().into_iter().find(|x| x != w.window.upcast_ref::<gtk::Window>() && x.is_active()).or_else(|| app.windows().into_iter().next()).unwrap();
+    assert_eq!(new.title().as_deref(), Some("Trash"));
+    new.close();
+    settle(300);
     w.go(Place::Trash);
     settle(500);
     shot(&w.window, "trash");

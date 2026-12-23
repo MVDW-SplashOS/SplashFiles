@@ -30,8 +30,12 @@ pub fn startup(app: &adw::Application) {
 }
 
 pub fn activate(app: &adw::Application, files: &[gio::File]) {
-    let files: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
-    if files.is_empty() {
+    // trash:/// is the trash, for the icon on the desktop
+    let trash = files.iter().any(|f| f.has_uri_scheme("trash"));
+    let files: Vec<PathBuf> = files.iter().filter(|f| !f.has_uri_scheme("trash")).filter_map(|f| f.path()).collect();
+    if trash {
+        Window::new(app, Place::Trash).window.present();
+    } else if files.is_empty() {
         Window::new(app, Place::Folder(glib::home_dir())).window.present();
     }
     for p in files {
