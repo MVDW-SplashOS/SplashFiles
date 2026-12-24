@@ -164,7 +164,7 @@ impl Window {
             let t = text.clone();
             // a folder on a server can take its time
             let Ok((found, at, remotes)) = gio::spawn_blocking(move || {
-                let remotes = if remote::is_installed() { remote::list() } else { Vec::new() };
+                let remotes = super::remotes_ui::shown();
                 (suggest::complete(&t, here.as_deref(), hidden, 6), suggest::split(&t, here.as_deref()), remotes)
             })
             .await
@@ -253,7 +253,7 @@ impl Window {
             Act::Remote(r) => self.open_remote(r, None),
             Act::Connect(a) => {
                 if remote::is_installed() {
-                    self.add_remote(false, Some(a));
+                    self.add_server(Some(a));
                 } else {
                     dialogs::failed(&self.window, "No Servers", &["rclone, which reaches them, is not installed.".into()]);
                 }

@@ -532,11 +532,20 @@ fn servers(w: &Rc<Window>, home: &Path) {
     w.refresh_sidebar();
     settle(400);
     let dialog = || w.window.visible_dialog().expect("a dialog");
-    side(w, "Add an Account…").unwrap().emit_activate();
-    settle(500);
-    shot(&w.window, "accounts");
-    dialog().force_close();
-    settle(500);
+    // accounts are Settings' work: they come and go by themselves
+    assert!(side(w, "Add an Account…").is_none());
+    let conf = splash_files::remote::file();
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    let account = |on: &str| std::fs::write(&conf, format!("[Dropbox]\ntype = dropbox\n{on}")).unwrap();
+    account("");
+    settle(1200);
+    assert!(side(w, "Dropbox").is_some());
+    shot(&w.window, "cloud");
+    account("splash_files = false\n");
+    settle(1200);
+    assert!(side(w, "Dropbox").is_none() && splash_files::remote::list().len() == 1);
+    std::fs::remove_file(&conf).unwrap();
+    settle(1200);
     side(w, "Add a Server…").unwrap().emit_activate();
     settle(500);
     shot(&w.window, "servers");

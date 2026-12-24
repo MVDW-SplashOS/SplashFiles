@@ -131,8 +131,7 @@ enum Target {
     Go(Place),
     Mount(String),
     Remote(Remote),
-    /// a new account (true) or server
-    Add(bool),
+    AddServer,
 }
 
 /// New Folder and New File, with the templates there are now.
@@ -546,7 +545,7 @@ impl Window {
                 Some(Target::Go(p)) => w.go(p),
                 Some(Target::Mount(device)) => w.mount(device),
                 Some(Target::Remote(r)) => w.open_remote(r, None),
-                Some(Target::Add(cloud)) => drop(w.add_remote(cloud, None)),
+                Some(Target::AddServer) => w.add_server(None),
                 None => {}
             }
             // what is still being opened or added is not where you are
@@ -599,8 +598,17 @@ impl Window {
         });
     }
 
-    /// Plugged drives, and what others do to the trash.
+    /// Plugged drives, accounts, and what others do to the trash.
     fn watch(self: &Rc<Self>) {
+        if let Ok(m) = gio::File::for_path(remote::file()).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+            let weak = Rc::downgrade(self);
+            m.connect_changed(move |_, _, _, _| {
+                if let Some(w) = weak.upgrade() {
+                    w.remotes_changed();
+                }
+            });
+            self.watches.borrow_mut().push(m);
+        }
         let trash = trash::dirs()[0].join("files");
         for (p, is_trash) in [(PathBuf::from("/dev/disk/by-uuid"), false), (trash, true)] {
             let Ok(m) = gio::File::for_path(p).monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { continue };
@@ -1463,7 +1471,7 @@ impl Window {
                     });
                     row.add_controller(click);
                 }
-                Target::Mount(_) | Target::Add(_) => {}
+                Target::Mount(_) | Target::AddServer => {}
             }
             self.sidebar.append(&row);
             self.targets.borrow_mut().push(target);
@@ -1509,9 +1517,12 @@ impl Window {
         // servers and accounts, when there is something that reaches them
         let mut firsts = [usize::MAX; 2];
         if remote::is_installed() {
-            let all = remote::list();
+            let all = remotes_ui::shown();
             for cloud in [false, true] {
-                firsts[cloud as usize] = self.targets.borrow().len();
+                // without an account there is no heading; Settings links them
+                if !cloud || all.iter().any(|r| r.kind.cloud) {
+                    firsts[cloud as usize] = self.targets.borrow().len();
+                }
                 for r in all.iter().filter(|r| r.kind.cloud == cloud) {
                     let x = r.is_mounted().then(|| {
                         let x = ui::icon_button("media-eject-symbolic", "Disconnect");
@@ -1527,7 +1538,9 @@ impl Window {
                     });
                     add(r.kind.icon, &r.name, Target::Remote(r.clone()), x);
                 }
-                add("list-add-symbolic", if cloud { "Add an Account…" } else { "Add a Server…" }, Target::Add(cloud), None);
+                if !cloud {
+                    add("list-add-symbolic", "Add a Server…", Target::AddServer, None);
+                }
             }
         }
         self.sidebar.set_header_func(move |row, _| {
@@ -1573,7 +1586,15 @@ impl Window {
         if r.is_mounted() {
             item("Disconnect", Box::new(|w, r| w.spawn(|w| async move { w.close_remote(r).await; })));
         }
-        item("Remove…", Box::new(|w, r| w.spawn(|w| async move { w.remove_remote(r).await })));
+        if !r.kind.cloud {
+            item("Remove…", Box::new(|w, r| w.spawn(|w| async move { w.remove_remote(r).await })));
+        } else if glib::find_program_in_path("splash-settings").is_some() {
+            item("Account Settings", Box::new(|w, _| {
+                if let Err(e) = gio::Subprocess::newv(&["splash-settings".as_ref(), "accounts".as_ref()], gio::SubprocessFlags::NONE) {
+                    w.say(e.message());
+                }
+            }));
+        }
         p.set_child(Some(&b));
         // on the window: the row goes when the list is filled again
         let (x, y) = at.compute_point(&self.window, &gtk::graphene::Point::new(x as f32, y as f32)).map_or((x, y), |p| (p.x() as f64, p.y() as f64));

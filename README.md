@@ -45,7 +45,9 @@ pictures.
 ### Servers and cloud storage
 
 [rclone](https://rclone.org) reaches them; without it in the `PATH` the
-sidebar does not show them. One `rclone rcd` runs in the background (the
+sidebar does not show them. Accounts are linked in Settings → Accounts, where
+each has a switch for Files; servers are added here. The code both use is
+`splash-remote` in [SplashKit](https://github.com/MVDW-SplashOS/SplashKit). One `rclone rcd` runs in the background (the
 systemd user unit `splash-files-rclone`), listens on a socket in the runtime
 folder that only the user can reach, and mounts with FUSE under
 `$XDG_RUNTIME_DIR/splash-files/`. Adding an account happens in an rclone of
@@ -68,7 +70,6 @@ its own with a file of its own: giving up halfway leaves nothing behind.
 | `src/ops.rs` | copying, moving, renaming, deleting |
 | `src/trash.rs` | reading, restoring and emptying the trash |
 | `src/places.rs` | the sidebar: folders, bookmarks, drives |
-| `src/remote.rs` | servers and cloud storage, through rclone |
 | `src/suggest.rs` | what the path bar offers |
 | `src/newfile.rs` | new files and templates; SplashShell has the same file |
 | `src/find.rs` | search |
@@ -78,7 +79,7 @@ its own with a file of its own: giving up halfway leaves nothing behind.
 | `src/chooser.rs` | the portal backend: requests and answers over D-Bus |
 | `src/gui/chooser_ui.rs` | the window as a file chooser |
 | `src/gui/path_ui.rs` | typing in the path bar |
-| `src/gui/remotes_ui.rs` | adding, opening and removing servers and accounts |
+| `src/gui/remotes_ui.rs` | servers and accounts: opening, closing, adding servers |
 | `src/gui.rs` | the window |
 
 | Key | |
@@ -127,13 +128,11 @@ splash_files:
 
 ```sh
 cargo test --lib
-cargo test --test remote
 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test --test gui
 ```
 
-`remote` starts servers of rclone on this computer and connects to them; it
-is skipped without rclone or FUSE. So are the servers in `gui`, which also
-takes `files` or `servers` to run only that part.
+The part with servers starts one of rclone on this computer; it is skipped
+without rclone. `gui` takes `files` or `servers` to run only that part.
 
 The GUI test opens the real window; without unsetting `WAYLAND_DISPLAY` it
 would open on your own desktop. `SPLASH_SHOTS=<dir>` saves pictures of it.

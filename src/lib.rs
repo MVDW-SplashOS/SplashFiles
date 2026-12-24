@@ -7,10 +7,10 @@ pub mod items;
 pub mod newfile;
 pub mod ops;
 pub mod places;
-pub mod remote;
 pub mod suggest;
 pub mod trash;
 
+pub use splash_remote as remote;
 pub use splash_ui as ui;
 
 pub const APP_ID: &str = "com.splashos.Files";
