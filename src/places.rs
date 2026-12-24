@@ -4,18 +4,34 @@ use gtk::{gio, glib};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-/// Folders to have at hand that exist: icon, name, path.
+/// The usual folders: icon, name, path. Always all of them: one that is not
+/// there yet is made when you go to it.
 pub fn folders() -> Vec<(&'static str, String, PathBuf)> {
     use glib::UserDirectory::*;
     let home = glib::home_dir();
     let mut out = vec![("user-home-symbolic", "Home".to_string(), home.clone())];
-    for (dir, icon) in [(Desktop, "user-desktop-symbolic"), (Documents, "folder-documents-symbolic"), (Downloads, "folder-download-symbolic"), (Music, "folder-music-symbolic"), (Pictures, "folder-pictures-symbolic"), (Videos, "folder-videos-symbolic")] {
-        // one that is not set up is the home folder itself
-        if let Some(p) = glib::user_special_dir(dir).filter(|p| p.is_dir() && *p != home) {
+    for (dir, icon, usual) in [(Desktop, "user-desktop-symbolic", "Desktop"), (Documents, "folder-documents-symbolic", "Documents"), (Downloads, "folder-download-symbolic", "Downloads"), (Music, "folder-music-symbolic", "Music"), (Pictures, "folder-pictures-symbolic", "Pictures"), (Videos, "folder-videos-symbolic", "Videos")] {
+        // the home folder itself: it is turned off, or was not there when
+        // the list was made
+        let p = glib::user_special_dir(dir).filter(|p| *p != home).unwrap_or_else(|| home.join(usual));
+        if dir != Desktop || desktop(&glib::user_config_dir(), Path::new("/usr/share")).unwrap_or_else(|| p.is_dir()) {
             out.push((icon, name(&p), p));
         }
     }
     out
+}
+
+/// Whether SplashShell shows the files of the Desktop folder. None: this is
+/// another desktop.
+fn desktop(config: &Path, share: &Path) -> Option<bool> {
+    let read = |d: &Path| -> Option<serde_json::Value> { serde_json::from_slice(&std::fs::read(d.join("splashos/settings/com.splashos.Shell.json")).ok()?).ok() };
+    let (schema, set) = (read(share)?, read(config).unwrap_or_default());
+    let on = |key: &str, default: bool| {
+        let settings = schema["groups"].as_array().into_iter().flatten().flat_map(|g| g["settings"].as_array().into_iter().flatten());
+        let preset = settings.filter(|s| s["key"] == key).find_map(|s| s["default"].as_bool());
+        set[key].as_bool().or(preset).unwrap_or(default)
+    };
+    Some(on("desktop-icons", false) && on("desktop-files", true))
 }
 
 pub fn name(p: &Path) -> String {
@@ -148,6 +164,25 @@ mod tests {
         assert_eq!(d.iter().map(|d| (d.device.as_str(), d.removable)).collect::<Vec<_>>(), [("/dev/sda4", false), ("/dev/sdb1", true), ("/dev/sdb2", true)]);
         assert!(d[1].name.contains("16") && d[2].mount == Some("/run/media/me/Photos".into()));
         assert!(drives(b"oops").is_empty());
+    }
+
+    #[test]
+    fn the_desktop() {
+        let d = temp("desktop");
+        let put = |to: &str, text: &str| {
+            let p = d.join(to).join("splashos/settings/com.splashos.Shell.json");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let shown = || desktop(&d.join("config"), &d.join("share"));
+        assert_eq!(shown(), None);
+        put("share", r#"{"groups":[{"settings":[{"key":"desktop-icons","default":false},{"key":"desktop-files","default":true}]}]}"#);
+        assert_eq!(shown(), Some(false));
+        put("config", r#"{"desktop-icons":true}"#);
+        assert_eq!(shown(), Some(true));
+        put("config", r#"{"desktop-icons":true,"desktop-files":false}"#);
+        assert_eq!(shown(), Some(false));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

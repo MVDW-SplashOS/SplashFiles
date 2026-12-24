@@ -26,6 +26,10 @@ pub fn dirs() -> Vec<PathBuf> {
     for m in mounts.lines().filter_map(|l| l.split(' ').nth(1)) {
         // spaces are \040
         let top = PathBuf::from(m.replace("\\040", " "));
+        // nothing of ours goes to a trash there, and looking takes time
+        if crate::remote::is_remote(&top) {
+            continue;
+        }
         for t in [top.join(format!(".Trash-{uid}")), top.join(".Trash").join(uid.to_string())] {
             // ours, and a real folder: a link could lead anywhere
             if t.symlink_metadata().is_ok_and(|m| m.is_dir() && m.uid() == uid) && !out.contains(&t) {

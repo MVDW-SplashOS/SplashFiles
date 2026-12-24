@@ -1,6 +1,7 @@
 # splash-files - SplashOS Files. Needs gtk4, splash_adwaita.
 # Crates are vendored in the release tarball: offline build.
-# Runtime tools: udisks2 and lsblk (drives), bsdtar (archives).
+# Runtime tools: udisks2 and lsblk (drives), bsdtar (archives),
+# rclone and fuse3 (servers and cloud storage; hidden without rclone).
 export CARGO_HOME="$PWD/.cargo-home"
 cargo build --release --offline
 

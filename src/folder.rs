@@ -36,10 +36,10 @@ impl Folder {
             f.monitor.replace(Some(m));
         }
         let weak = Rc::downgrade(&f);
-        let dir = gio::File::for_path(path);
+        let (dir, attributes) = (gio::File::for_path(path), items::attributes(path));
         glib::spawn_future_local(async move {
             let r = async {
-                let e = dir.enumerate_children_future(items::ATTRIBUTES, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await?;
+                let e = dir.enumerate_children_future(attributes, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await?;
                 loop {
                     let some = e.next_files_future(400, glib::Priority::DEFAULT).await?;
                     let Some(f) = weak.upgrade().filter(|_| !some.is_empty()) else { return Ok(()) };

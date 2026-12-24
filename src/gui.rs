@@ -2,6 +2,8 @@
 //! beside them.
 
 mod chooser_ui;
+mod path_ui;
+mod remotes_ui;
 
 use crate::newfile::{self, New};
 use crate::dialogs;
@@ -10,6 +12,8 @@ use crate::folder::Folder;
 use crate::items::{self, Thumbnails};
 use crate::ops::{self, Progress, Report};
 use crate::places::{self, Bookmarks};
+use crate::remote::{self, Remote};
+use crate::suggest;
 use crate::trash;
 use crate::{ui, APP_ID};
 use adw::prelude::*;
@@ -87,8 +91,8 @@ pub struct Window {
     filtered: gtk::FilterListModel,
     empty: adw::StatusPage,
     path: gtk::Box,
-    path_stack: gtk::Stack,
-    path_entry: gtk::Entry,
+    pub path_stack: gtk::Stack,
+    pub path_bar: path_ui::PathBar,
     search_bar: gtk::SearchBar,
     trash_bar: gtk::ActionBar,
     split: adw::OverlaySplitView,
@@ -117,6 +121,8 @@ pub struct Window {
     shown: Rc<RefCell<chooser_ui::Shown>>,
     /// chooser mode: the request and its bar
     chooser: RefCell<Option<Rc<chooser_ui::State>>>,
+    /// a server is being connected
+    opening: Cell<bool>,
 }
 
 /// What a row of the sidebar leads to.
@@ -124,6 +130,9 @@ pub struct Window {
 enum Target {
     Go(Place),
     Mount(String),
+    Remote(Remote),
+    /// a new account (true) or server
+    Add(bool),
 }
 
 /// New Folder and New File, with the templates there are now.
@@ -187,10 +196,10 @@ impl Window {
         let path_scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).child(&path).hexpand(true).build();
         // the end is what matters
         path_scroll.hadjustment().connect_changed(|a| a.set_value(a.upper()));
-        let path_entry = gtk::Entry::builder().hexpand(true).build();
+        let path_bar = path_ui::PathBar::new();
         let path_stack = gtk::Stack::new();
         path_stack.add_named(&path_scroll, Some("buttons"));
-        path_stack.add_named(&path_entry, Some("entry"));
+        path_stack.add_named(&path_bar.entry, Some("entry"));
         header.set_title_widget(Some(&path_stack));
         let menu = gio::Menu::new();
         let sort = gio::Menu::new();
@@ -264,15 +273,16 @@ impl Window {
         search_bar.set_key_capture_widget(Some(&window));
 
         let w = Rc::new(Window {
-            window, selection, sidebar, search, pages, status, app: app.clone(), views, grid, columns, filter, filtered, empty, path, path_stack, path_entry, search_bar, trash_bar, split, jobs, toasts,
+            window, selection, sidebar, search, pages, status, app: app.clone(), views, grid, columns, filter, filtered, empty, path, path_stack, path_bar, search_bar, trash_bar, split, jobs, toasts,
             thumbs: Rc::default(), settings: RefCell::new(settings), hidden,
             place: RefCell::new(start.clone()), back: RefCell::default(), forward: RefCell::default(), wanted: RefCell::default(), trashed: RefCell::default(), open: RefCell::default(), undo: RefCell::default(), undo_toast: RefCell::default(), targets: RefCell::default(),
             bookmarks: Bookmarks::open(&glib::user_config_dir()), searching: RefCell::default(), watches: RefCell::default(),
-            side_title, shown, chooser: RefCell::default(),
+            side_title, shown, chooser: RefCell::default(), opening: Cell::new(false),
         });
         w.fill_views(&order);
         w.actions();
         w.wire(&list_button, &overlay);
+        w.wire_path(&path_scroll);
         w.watch();
         w.show(start);
         w.refresh_sidebar();
@@ -528,45 +538,19 @@ impl Window {
         });
 
         let weak = Rc::downgrade(self);
-        self.path_entry.connect_activate(move |e| {
-            let Some(w) = weak.upgrade() else { return };
-            let text = e.text().trim().to_string();
-            let p = match text.strip_prefix('~') {
-                Some(rest) => glib::home_dir().join(rest.trim_start_matches('/')),
-                None => match &*w.place.borrow() {
-                    Place::Folder(d) => d.join(&text),
-                    Place::Trash => PathBuf::from(&text),
-                },
-            };
-            if p.is_dir() {
-                w.path_stack.set_visible_child_name("buttons");
-                w.go(Place::Folder(p));
-            } else if p.exists() {
-                w.path_stack.set_visible_child_name("buttons");
-                w.reveal(&p);
-            } else {
-                e.add_css_class("error");
-            }
-        });
-        self.path_entry.connect_changed(|e| e.remove_css_class("error"));
-        let weak = Rc::downgrade(self);
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(move |_| {
-            if let Some(w) = weak.upgrade() {
-                w.path_stack.set_visible_child_name("buttons");
-            }
-        });
-        self.path_entry.add_controller(focus);
-
-        let weak = Rc::downgrade(self);
         self.sidebar.connect_row_activated(move |_, row| {
             let Some(w) = weak.upgrade() else { return };
             let target = w.targets.borrow().get(row.index() as usize).cloned();
             match target {
+                Some(Target::Go(Place::Folder(p))) => w.visit(p),
                 Some(Target::Go(p)) => w.go(p),
                 Some(Target::Mount(device)) => w.mount(device),
+                Some(Target::Remote(r)) => w.open_remote(r, None),
+                Some(Target::Add(cloud)) => drop(w.add_remote(cloud, None)),
                 None => {}
             }
+            // what is still being opened or added is not where you are
+            w.mark_sidebar();
             if w.split.is_collapsed() {
                 w.split.set_show_sidebar(false);
             }
@@ -659,14 +643,17 @@ impl Window {
         });
         on("home", &["<Alt>Home"], |w| w.go(Place::Folder(glib::home_dir())));
         on("reload", &["F5", "<Control>r"], |w| {
-            w.reload();
+            match w.folder().and_then(|f| Some((remote::of(&f)?, f))) {
+                // what others changed there
+                Some((r, f)) => w.spawn(|w| async move {
+                    remote::refresh(&r, &f).await;
+                    w.reload();
+                }),
+                None => w.reload(),
+            }
             w.refresh_sidebar();
         });
-        on("location", &["<Control>l"], |w| {
-            w.path_entry.set_text(&w.folder().map(|f| f.display().to_string()).unwrap_or_default());
-            w.path_stack.set_visible_child_name("entry");
-            w.path_entry.grab_focus();
-        });
+        on("location", &["<Control>l"], |w| w.type_path());
         on("search", &["<Control>f"], |w| w.search_bar.set_search_mode(!w.search_bar.is_search_mode()));
         on("window", &["<Control>n"], |w| Window::new(&w.app, w.place.borrow().clone()).window.present());
         on("open", &[], |w| w.open_selected());
@@ -713,10 +700,8 @@ impl Window {
         on("extract", &[], |w| w.spawn(|w| async move { w.extract().await }));
         on("compress", &[], |w| w.spawn(|w| async move { w.compress().await }));
         on("terminal", &[], |w| {
-            let (Some(d), Some(t)) = (w.folder(), glib::find_program_in_path("ghostty")) else { return };
-            let arg = [OsStr::new("--working-directory="), d.as_os_str()].iter().copied().collect::<std::ffi::OsString>();
-            if let Err(e) = gio::Subprocess::newv(&[t.as_os_str(), &arg], gio::SubprocessFlags::NONE) {
-                w.say(e.message());
+            if let (Some(d), Some(t)) = (w.folder(), suggest::terminal_app()) {
+                suggest::open_in(&t, &d, &w.window);
             }
         });
         on("bookmark", &["<Control>d"], |w| {
@@ -848,7 +833,7 @@ impl Window {
         for a in ["win.up", "win.paste", "win.new-folder", "win.new", "win.bookmark", "win.search"] {
             self.window.action_set_enabled(a, to != Place::Trash);
         }
-        self.window.action_set_enabled("win.terminal", to != Place::Trash && glib::find_program_in_path("ghostty").is_some());
+        self.window.action_set_enabled("win.terminal", to != Place::Trash && suggest::terminal_app().is_some());
         self.window.action_set_enabled("win.undo", self.undo.borrow().is_some());
         self.fill_path();
         self.mark_sidebar();
@@ -1207,6 +1192,12 @@ impl Window {
                     if p.stop.load(Relaxed) {
                         break;
                     }
+                    // a server or the cloud would get a folder of files that
+                    // only this program knows
+                    if remote::is_remote(&f) {
+                        r.moved.push((PathBuf::new(), f));
+                        continue;
+                    }
                     match gio::File::for_path(&f).trash(gio::Cancellable::NONE) {
                         Ok(()) => r.moved.push((f, PathBuf::new())),
                         // no trash on this drive: ask
@@ -1225,7 +1216,12 @@ impl Window {
             dialogs::failed(&self.window, "Not Everything Went to the Trash", &r.errors);
         }
         let not: Vec<PathBuf> = not.into_iter().map(|d| d.1).collect();
-        if !not.is_empty() && dialogs::ask(&self.window, "Delete Permanently?", &format!("This drive has no trash. {} cannot be brought back after deleting.", count(not.len())), "_Delete").await {
+        let text = |not: &[PathBuf]| match not.first().and_then(|p| remote::of(p)) {
+            Some(r) if r.kind.cloud => format!("{} will be deleted from “{}”. Whether it can be brought back is up to {}: look for a trash on its website.", count(not.len()), r.name, r.kind.label),
+            Some(r) => format!("“{}” has no trash. {} cannot be brought back after deleting.", r.name, count(not.len())),
+            None => format!("This drive has no trash. {} cannot be brought back after deleting.", count(not.len())),
+        };
+        if !not.is_empty() && dialogs::ask(&self.window, if remote::is_remote(&not[0]) { "Delete?" } else { "Delete Permanently?" }, &text(&not), "_Delete").await {
             self.remove(not).await;
         }
     }
@@ -1374,7 +1370,12 @@ impl Window {
                 let home = glib::home_dir();
                 let mut at = Some(p.as_path());
                 while let Some(d) = at {
-                    let is_home = d == home;
+                    // a server starts with its name, not with where it is
+                    let is_home = d == home || d.parent() == Some(&remote::mounts());
+                    if is_home && d != home {
+                        parts.push((places::name(d), Place::Folder(d.into())));
+                        break;
+                    }
                     parts.push((if is_home { "Home".into() } else { places::name(d) }, Place::Folder(d.into())));
                     at = if is_home { None } else { d.parent() };
                 }
@@ -1397,8 +1398,11 @@ impl Window {
             }
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
-                if let Some(w) = weak.upgrade() {
-                    w.go(place.clone());
+                match weak.upgrade() {
+                    // you are there: change it
+                    Some(w) if i == last && place != Place::Trash => w.type_path(),
+                    Some(w) => w.go(place.clone()),
+                    None => {}
                 }
             });
             self.path.append(&b);
@@ -1411,7 +1415,7 @@ impl Window {
             let drives = dialogs::run(&argv).await.map(|j| places::drives(&j)).unwrap_or_default();
             w.fill_sidebar(drives);
             // a drive that was pulled out
-            if w.folder().is_some_and(|f| !f.exists()) && w.window.is_visible() {
+            if w.folder().is_some_and(|f| !remote::is_remote(&f) && !f.exists()) && w.window.is_visible() {
                 w.items_changed();
             }
         });
@@ -1432,7 +1436,7 @@ impl Window {
                 Target::Go(Place::Folder(p)) => {
                     row.set_tooltip_text(Some(&p.display().to_string()));
                     let p = p.clone();
-                    row.add_controller(self.drop_target(move || Some(p.clone())));
+                    row.add_controller(self.drop_target(move || Some(p.clone()).filter(|p| p.is_dir())));
                 }
                 Target::Go(Place::Trash) => {
                     let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::MOVE);
@@ -1445,7 +1449,21 @@ impl Window {
                     });
                     row.add_controller(t);
                 }
-                Target::Mount(_) => {}
+                Target::Remote(r) => {
+                    row.set_tooltip_text(Some(r.kind.label));
+                    let q = r.clone();
+                    row.add_controller(self.drop_target(move || q.is_mounted().then(|| q.path())));
+                    let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+                    let (weak, r) = (Rc::downgrade(self), r.clone());
+                    click.connect_pressed(move |g, _, x, y| {
+                        if let (Some(w), Some(b)) = (weak.upgrade(), g.widget()) {
+                            g.set_state(gtk::EventSequenceState::Claimed);
+                            w.remote_menu(&b, x, y, &r);
+                        }
+                    });
+                    row.add_controller(click);
+                }
+                Target::Mount(_) | Target::Add(_) => {}
             }
             self.sidebar.append(&row);
             self.targets.borrow_mut().push(target);
@@ -1456,7 +1474,7 @@ impl Window {
         }
         add("user-trash-symbolic", "Trash", Target::Go(Place::Trash), None);
         let first_bookmark = self.targets.borrow().len();
-        for (name, p) in self.bookmarks.list().into_iter().filter(|(_, p)| p.is_dir() && !folders.iter().any(|f| f.2 == *p)) {
+        for (name, p) in self.bookmarks.list().into_iter().filter(|(_, p)| (remote::is_remote(p) || p.is_dir()) && !folders.iter().any(|f| f.2 == *p)) {
             let x = ui::icon_button("window-close-symbolic", "Remove Bookmark");
             x.add_css_class("flat");
             let (weak, q) = (Rc::downgrade(self), p.clone());
@@ -1488,8 +1506,34 @@ impl Window {
                 None => add(icon, &d.name, Target::Mount(d.device.clone()), None),
             }
         }
+        // servers and accounts, when there is something that reaches them
+        let mut firsts = [usize::MAX; 2];
+        if remote::is_installed() {
+            let all = remote::list();
+            for cloud in [false, true] {
+                firsts[cloud as usize] = self.targets.borrow().len();
+                for r in all.iter().filter(|r| r.kind.cloud == cloud) {
+                    let x = r.is_mounted().then(|| {
+                        let x = ui::icon_button("media-eject-symbolic", "Disconnect");
+                        x.add_css_class("flat");
+                        let (weak, r) = (Rc::downgrade(self), r.clone());
+                        x.connect_clicked(move |_| {
+                            if let Some(w) = weak.upgrade() {
+                                let r = r.clone();
+                                w.spawn(|w| async move { w.close_remote(r).await; });
+                            }
+                        });
+                        x
+                    });
+                    add(r.kind.icon, &r.name, Target::Remote(r.clone()), x);
+                }
+                add("list-add-symbolic", if cloud { "Add an Account…" } else { "Add a Server…" }, Target::Add(cloud), None);
+            }
+        }
         self.sidebar.set_header_func(move |row, _| {
             let title = match row.index() as usize {
+                i if i == firsts[0] => Some("Network"),
+                i if i == firsts[1] => Some("Cloud"),
                 i if i == first_drive => Some("Drives"),
                 i if i == first_bookmark => Some("Bookmarks"),
                 _ => None,
@@ -1500,9 +1544,47 @@ impl Window {
     }
 
     fn mark_sidebar(&self) {
-        let here = Target::Go(self.place());
-        let at = self.targets.borrow().iter().position(|t| *t == here);
+        let place = self.place();
+        let at = self.targets.borrow().iter().position(|t| match (t, &place) {
+            (Target::Go(p), _) => *p == place,
+            (Target::Remote(r), Place::Folder(p)) => r.path() == *p,
+            _ => false,
+        });
         self.sidebar.select_row(at.and_then(|i| self.sidebar.row_at_index(i as i32)).as_ref());
+    }
+
+    fn remote_menu(self: &Rc<Self>, at: &gtk::Widget, x: f64, y: f64, r: &Remote) {
+        let p = gtk::Popover::builder().has_arrow(false).css_classes(["menu"]).build();
+        let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let item = |label: &str, f: Box<dyn Fn(Rc<Window>, Remote)>| {
+            let i = gtk::Button::builder().css_classes(["flat", "menu-item"]).child(&gtk::Label::builder().label(label).xalign(0.0).build()).build();
+            let (weak, r, p) = (Rc::downgrade(self), r.clone(), p.downgrade());
+            i.connect_clicked(move |_| {
+                if let Some(p) = p.upgrade() {
+                    p.popdown();
+                }
+                if let Some(w) = weak.upgrade() {
+                    f(w, r.clone());
+                }
+            });
+            b.append(&i);
+        };
+        item("Open", Box::new(|w, r| w.open_remote(r, None)));
+        if r.is_mounted() {
+            item("Disconnect", Box::new(|w, r| w.spawn(|w| async move { w.close_remote(r).await; })));
+        }
+        item("Remove…", Box::new(|w, r| w.spawn(|w| async move { w.remove_remote(r).await })));
+        p.set_child(Some(&b));
+        // on the window: the row goes when the list is filled again
+        let (x, y) = at.compute_point(&self.window, &gtk::graphene::Point::new(x as f32, y as f32)).map_or((x, y), |p| (p.x() as f64, p.y() as f64));
+        p.set_parent(&self.window);
+        p.set_halign(gtk::Align::Start);
+        p.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        p.connect_closed(|p| {
+            let p = p.clone();
+            glib::timeout_add_local_once(Duration::from_millis(500), move || p.unparent());
+        });
+        p.popup();
     }
 
     fn mount(self: &Rc<Self>, device: String) {

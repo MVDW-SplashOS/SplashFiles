@@ -17,8 +17,18 @@ GNOME Files (Nautilus). The code is new.
 - **Search** by name below the folder: just start typing.
 - **Drives** open and eject through UDisks; bookmarks are shared with the
   file dialogs of other apps.
+- **The usual folders** are always in the sidebar; one that is missing is
+  made when you go to it. Desktop is there when SplashShell shows the files
+  of that folder.
+- **Servers** (SSH, Windows shares, WebDAV, FTP) and **cloud storage**
+  (Google Drive, Dropbox, OneDrive, iCloud Drive, MEGA, pCloud, Box,
+  Nextcloud) are folders too, for every app. See below.
+- **The path bar** (Ctrl+L, or click the name of the folder) offers what fits
+  while you type: folders and files, places, servers, and apps to open the
+  folder in: `term` for a terminal here, `~/Projects code` for an app there,
+  `ssh://me@host` to connect. Tab fills in, the arrows choose.
 - **Archives** through `bsdtar`: Extract and Compress.
-- Open With, properties with permissions, Open in Terminal (Ghostty).
+- Open With, properties with permissions, Open in Terminal.
 
 - **The file chooser of SplashOS**: apps that ask the desktop portal for
   a file (every Flatpak app, and GTK and Qt apps on SplashOS) get a Files
@@ -29,14 +39,37 @@ GNOME Files (Nautilus). The code is new.
 Programs and `.desktop` files are never started from here, only opened as
 the files they are.
 
-Not there yet: network folders (they need GVfs, which SplashOS does not
-have), tabs, searching inside files, and thumbnails of anything but pictures.
+Not there yet: tabs, searching inside files, and thumbnails of anything but
+pictures.
+
+### Servers and cloud storage
+
+[rclone](https://rclone.org) reaches them; without it in the `PATH` the
+sidebar does not show them. One `rclone rcd` runs in the background (the
+systemd user unit `splash-files-rclone`), listens on a socket in the runtime
+folder that only the user can reach, and mounts with FUSE under
+`$XDG_RUNTIME_DIR/splash-files/`. Adding an account happens in an rclone of
+its own with a file of its own: giving up halfway leaves nothing behind.
+
+- What is linked is in `~/.config/splash-files/rclone.conf`, mode 0600.
+  rclone disguises the passwords in there; it does **not** encrypt them.
+- The key of an SSH server is remembered the first time; another key later
+  is refused.
+- What is written goes to `~/.cache/splash-files/rclone` first and is sent a
+  few seconds later. Disconnecting warns when something is not sent yet.
+- No small pictures, and the kind of a file by its name only: looking into
+  files would fetch them. Nothing there goes to our trash.
+- Google is closing the sign-in that all users of rclone share; the form has
+  room for a client ID of your own. iCloud Drive is experimental in rclone
+  and asks for a new code about every month.
 
 | File | What |
 |------|------|
 | `src/ops.rs` | copying, moving, renaming, deleting |
 | `src/trash.rs` | reading, restoring and emptying the trash |
 | `src/places.rs` | the sidebar: folders, bookmarks, drives |
+| `src/remote.rs` | servers and cloud storage, through rclone |
+| `src/suggest.rs` | what the path bar offers |
 | `src/newfile.rs` | new files and templates; SplashShell has the same file |
 | `src/find.rs` | search |
 | `src/folder.rs` | a folder that follows its changes |
@@ -44,11 +77,13 @@ have), tabs, searching inside files, and thumbnails of anything but pictures.
 | `src/dialogs.rs` | questions, properties, archives |
 | `src/chooser.rs` | the portal backend: requests and answers over D-Bus |
 | `src/gui/chooser_ui.rs` | the window as a file chooser |
+| `src/gui/path_ui.rs` | typing in the path bar |
+| `src/gui/remotes_ui.rs` | adding, opening and removing servers and accounts |
 | `src/gui.rs` | the window |
 
 | Key | |
 |-----|-|
-| Ctrl+L | type a path |
+| Ctrl+L | type a path, an app or a server |
 | Alt+Up, Alt+Left, Alt+Right | up, back, forward |
 | F2, Delete, Shift+Delete | rename, trash, delete for good |
 | Ctrl+H, Ctrl+D | hidden files, bookmark |
@@ -92,8 +127,13 @@ splash_files:
 
 ```sh
 cargo test --lib
+cargo test --test remote
 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test --test gui
 ```
+
+`remote` starts servers of rclone on this computer and connects to them; it
+is skipped without rclone or FUSE. So are the servers in `gui`, which also
+takes `files` or `servers` to run only that part.
 
 The GUI test opens the real window; without unsetting `WAYLAND_DISPLAY` it
 would open on your own desktop. `SPLASH_SHOTS=<dir>` saves pictures of it.

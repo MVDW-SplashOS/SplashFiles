@@ -121,6 +121,14 @@ fn main() {
     let w = Window::new(&app, Place::Folder(glib::home_dir()));
     w.window.present();
     settle(900);
+    // "servers" or "files": one part, to run them at the same time
+    let only = std::env::args().nth(1).unwrap_or_default();
+    if only == "servers" {
+        servers(&w, &home);
+        w.window.destroy();
+        let _ = std::fs::remove_dir_all(home);
+        return println!("gui: servers passed");
+    }
     // folders first, numbers as numbers, no hidden files
     assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures", "Archive plan.md", "notes 2.txt", "notes 10.txt", "sunset.png"]);
     shot(&w.window, "grid");
@@ -310,6 +318,11 @@ fn main() {
     std::fs::remove_dir_all(home.join("gone")).unwrap();
     settle(400);
     assert_eq!(w.pages.visible_child_name().unwrap(), "empty");
+    w.window.set_default_size(960, 620);
+    typing(&w, &home);
+    if only != "files" {
+        servers(&w, &home);
+    }
     w.window.destroy();
     settle(200);
     assert!(app.windows().is_empty());
@@ -415,6 +428,179 @@ fn main() {
     assert!(app.windows().is_empty());
     let _ = std::fs::remove_dir_all(home);
     println!("gui: all passed");
+}
+
+/// The line of the sidebar with this name.
+fn side(w: &Rc<Window>, name: &str) -> Option<gtk::ListBoxRow> {
+    let mut i = 0;
+    while let Some(r) = w.sidebar.row_at_index(i) {
+        if find::<gtk::Label>(r.upcast_ref(), &|l| l.label() == name).is_some() {
+            return Some(r);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The path bar, with what it offers.
+fn typing(w: &Rc<Window>, home: &Path) {
+    // the usual folders are always there; one that is missing is made
+    w.refresh_sidebar();
+    settle(400);
+    for n in ["Home", "Documents", "Downloads", "Music", "Pictures", "Videos", "Trash"] {
+        assert!(side(w, n).is_some(), "no {n}");
+    }
+    assert!(!home.join("Videos").exists());
+    side(w, "Videos").unwrap().emit_activate();
+    settle(400);
+    assert!(home.join("Videos").is_dir() && w.place() == Place::Folder(home.join("Videos")));
+    w.go(Place::Folder(home.into()));
+    settle(300);
+
+    // an app that says it takes folders
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let out = home.join("opened");
+    let desktop = |id: &str, name: &str, more: &str| std::fs::write(apps.join(id), format!("[Desktop Entry]\nType=Application\nName={name}\n{more}\n")).unwrap();
+    std::fs::write(home.join(".local/note.sh"), format!("#!/bin/sh\necho \"$PWD $*\" >> {}\n", out.display())).unwrap();
+    std::fs::set_permissions(home.join(".local/note.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let run = home.join(".local/note.sh").display().to_string();
+    desktop("org.example.Code.desktop", "Zcode", &format!("Exec={run} code %U\nMimeType=inode/directory;"));
+    desktop("org.example.Term.desktop", "Zterm", &format!("Exec={run}\nCategories=System;TerminalEmulator;"));
+    let _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
+    settle(1500);
+
+    let bar = &w.path_bar;
+    let shows = |s: &str| w.path_stack.visible_child_name().as_deref() == Some(s);
+    act(&w.window, "win.location", None);
+    settle(400);
+    assert!(shows("entry") && bar.entry.text() == "~" && bar.popover.is_visible());
+    // this folder in an app
+    assert!(bar.titles().iter().any(|t| t == "Open in Zcode") && bar.titles().iter().any(|t| t == "Open in Zterm"), "{:?}", bar.titles());
+    let type_in = |t: &str| {
+        bar.entry.set_text(t);
+        settle(300);
+        bar.titles()
+    };
+    assert_eq!(type_in("~/Doc")[0], "Documents");
+    assert_eq!(type_in("notes")[..2], ["notes 2.txt", "notes 10.txt"]);
+    // a place and a folder are the same thing here: once
+    let t = type_in("do");
+    assert_eq!(t.iter().filter(|t| *t == "Documents").count(), 1, "{t:?}");
+    shot(&w.window, "typing");
+    shot(&bar.popover, "typing-list");
+    // the best one with Enter
+    bar.entry.emit_activate();
+    settle(400);
+    assert!(shows("buttons") && w.place() == Place::Folder(home.join("Documents")) && !bar.popover.is_visible());
+    // an app by its name, for the folder you are in, and for another
+    for (text, app) in [("zco", "Open in Zcode"), ("~/Music zt", "Open in Zterm")] {
+        act(&w.window, "win.location", None);
+        assert_eq!(type_in(text), [app]);
+        bar.list.row_at_index(0).unwrap().emit_activate();
+        settle(500);
+    }
+    let got = read(&out);
+    let lines: Vec<&str> = got.lines().collect();
+    assert!(lines.len() == 2 && lines[0].ends_with(&format!("code {}", home.join("Documents").display())) && lines[1].trim() == home.join("Music").display().to_string(), "{lines:?}");
+    // nothing like it
+    act(&w.window, "win.location", None);
+    assert!(type_in("/no/such/place").is_empty() && !bar.popover.is_visible());
+    bar.entry.emit_activate();
+    settle(300);
+    assert!(bar.entry.has_css_class("error") && shows("entry"));
+    // a file is shown in its folder
+    type_in("~/sunset.png");
+    bar.entry.emit_activate();
+    settle(500);
+    assert_eq!(w.selected(), [home.join("sunset.png")]);
+    std::fs::remove_file(out).unwrap();
+    std::fs::remove_dir(home.join("Videos")).unwrap();
+    std::fs::remove_dir_all(apps).unwrap();
+}
+
+/// A server, from the dialog to the files on it. With rclone only.
+fn servers(w: &Rc<Window>, home: &Path) {
+    if !splash_files::remote::is_installed() {
+        return println!("no rclone: servers are not tested");
+    }
+    let far = home.join(".far");
+    std::fs::create_dir_all(far.join("Films")).unwrap();
+    std::fs::write(far.join("far.txt"), "far").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut server = std::process::Command::new("rclone").args(["serve", "sftp", "--config", "/dev/null", "--user", "me", "--pass", "secret", "--dir-cache-time", "0s", "--vfs-cache-mode", "writes", "--addr", &format!("127.0.0.1:{port}")]).arg(&far).stderr(std::process::Stdio::null()).spawn().unwrap();
+    w.refresh_sidebar();
+    settle(400);
+    let dialog = || w.window.visible_dialog().expect("a dialog");
+    side(w, "Add an Account…").unwrap().emit_activate();
+    settle(500);
+    shot(&w.window, "accounts");
+    dialog().force_close();
+    settle(500);
+    side(w, "Add a Server…").unwrap().emit_activate();
+    settle(500);
+    shot(&w.window, "servers");
+    dialog().force_close();
+    settle(500);
+
+    // from the path bar
+    act(&w.window, "win.location", None);
+    w.path_bar.entry.set_text(&format!("ssh://me@127.0.0.1:{port}"));
+    settle(300);
+    assert_eq!(w.path_bar.titles(), ["Connect to 127.0.0.1"]);
+    w.path_bar.entry.emit_activate();
+    settle(600);
+    let field = |title: &str| find::<adw::PreferencesRow>(dialog().upcast_ref(), &|r| r.title() == title).unwrap().downcast::<adw::EntryRow>().unwrap();
+    assert_eq!((field("Address").text().as_str(), field("User Name").text().as_str(), field("Port").text()), ("127.0.0.1", "me", port.to_string().into()));
+    let connect = || find::<gtk::Button>(dialog().upcast_ref(), &|b| b.label().as_deref() == Some("_Connect")).unwrap().emit_clicked();
+    let wait = |name: &str, what: &dyn Fn() -> bool| {
+        let there = (0..150).any(|_| {
+            settle(100);
+            what()
+        });
+        assert!(there, "not {name}; {:?}, dialog {:?}, there: {:?}", w.window.title(), w.window.visible_dialog(), std::process::Command::new("find").arg(&far).output());
+    };
+    field("Password").set_text("wrong");
+    connect();
+    let problem = || find::<gtk::Label>(dialog().upcast_ref(), &|l| l.has_css_class("error") && l.is_visible() && !l.label().is_empty()).map(|l| l.label().to_string());
+    wait("refused", &|| problem().is_some());
+    settle(400);
+    assert_eq!(problem().unwrap(), "The user name, the password or the key was not accepted.");
+    shot(&w.window, "server");
+    field("Password").set_text("secret");
+    connect();
+    wait("opened", &|| w.window.title().as_deref() == Some("me@127.0.0.1"));
+    settle(700);
+    assert_eq!(names(w), ["Films", "far.txt"]);
+    assert!(w.window.visible_dialog().is_none());
+    let row = side(w, "me@127.0.0.1").unwrap();
+    assert!(row.is_selected());
+    shot(&w.window, "remote");
+    // no trash there: it asks
+    pick(w, &["far.txt"]);
+    act(&w.window, "win.trash", None);
+    settle(600);
+    answer(w, None, "yes");
+    wait("deleted", &|| !far.join("far.txt").exists());
+    // copying to it
+    let (x, from, to) = (w.clone(), home.join("notes 2.txt"), splash_files::remote::list()[0].path().join("Films"));
+    start(async move { x.transfer(vec![from], to, false).await });
+    wait("sent", &|| read(&far.join("Films/notes 2.txt")) == "two");
+    // away with it
+    let r = splash_files::remote::list().remove(0);
+    let (x, q) = (w.clone(), r.clone());
+    start(async move { x.remove_remote(q).await });
+    shot(&w.window, "remove");
+    answer(w, None, "yes");
+    wait("removed", &|| splash_files::remote::list().is_empty());
+    settle(400);
+    assert!(!r.is_mounted() && side(w, "me@127.0.0.1").is_none() && w.place() == Place::Folder(home.into()));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    std::fs::remove_dir_all(far).unwrap();
+    // the rclone in the background would stay
+    let socket = glib::user_runtime_dir().join("splash-files-rclone/socket");
+    let _ = std::process::Command::new("pkill").args(["-f", &format!("rcd.*{}", socket.display())]).status();
 }
 
 fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget, want: &dyn Fn(&T) -> bool) -> Option<T> {

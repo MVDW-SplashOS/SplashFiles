@@ -1,6 +1,6 @@
 //! The files as the views show them: icons, thumbnails, order.
 
-use crate::newfile;
+use crate::{newfile, remote};
 use gtk::{gdk, gdk_pixbuf, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -8,6 +8,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::icon,standard::content-type,time::modified";
+
+/// Of files far away: their kind by the name, without reading each of them.
+const REMOTE: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::fast-content-type,time::modified";
+
+pub fn attributes(p: &Path) -> &'static str {
+    if remote::is_remote(p) { REMOTE } else { ATTRIBUTES }
+}
 
 /// Larger pictures keep their plain icon.
 const MAX_PICTURE: i64 = 60 << 20;
@@ -25,8 +32,8 @@ pub fn info(p: &Path) -> Option<gio::FileInfo> {
     let f = gio::File::for_path(p);
     // what a broken link is, when there is nothing behind it
     let i = f
-        .query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
-        .or_else(|_| f.query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE))
+        .query_info(attributes(p), gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
+        .or_else(|_| f.query_info(attributes(p), gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE))
         .ok()?;
     i.set_attribute_object("standard::file", &f);
     Some(i)
@@ -34,7 +41,7 @@ pub fn info(p: &Path) -> Option<gio::FileInfo> {
 
 /// What kind of file it is, also of one without a byte in it.
 pub fn content_type(i: &gio::FileInfo) -> Option<String> {
-    newfile::content_type(i)
+    newfile::content_type(i).or_else(|| i.attribute_string("standard::fast-content-type").map(Into::into))
 }
 
 pub fn modified(i: &gio::FileInfo) -> i64 {
@@ -103,7 +110,8 @@ impl Thumbnails {
     /// which file it is for: views use their images again.
     pub fn show(self: &Rc<Self>, i: &gio::FileInfo, image: &gtk::Image) {
         // the icon GLib gives an empty file says nothing
-        let icon = if i.size() == 0 && !is_dir(i) { content_type(i).map(|t| gio::content_type_get_icon(&t)) } else { i.icon() };
+        let known = i.has_attribute("standard::icon");
+        let icon = if !known || (i.size() == 0 && !is_dir(i)) { content_type(i).map(|t| gio::content_type_get_icon(&t)) } else { i.icon() };
         match icon {
             Some(icon) => image.set_from_gicon(&icon),
             None => image.set_icon_name(Some("text-x-generic")),
@@ -111,7 +119,7 @@ impl Thumbnails {
         image.remove_css_class("thumbnail");
         let Some(p) = path(i) else { return };
         image.set_widget_name(&p.to_string_lossy());
-        if is_dir(i) || i.size() > MAX_PICTURE || !content_type(i).is_some_and(|t| t.starts_with("image/")) {
+        if is_dir(i) || i.size() > MAX_PICTURE || remote::is_remote(&p) || !content_type(i).is_some_and(|t| t.starts_with("image/")) {
             return;
         }
         let time = modified(i);
