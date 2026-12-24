@@ -7,6 +7,7 @@ pub mod items;
 pub mod ops;
 pub mod places;
 pub mod trash;
-pub mod ui;
+
+pub use splash_ui as ui;
 
 pub const APP_ID: &str = "com.splashos.Files";

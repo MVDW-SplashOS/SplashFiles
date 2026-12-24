@@ -23,7 +23,7 @@ use std::time::Duration;
 
 pub fn startup(app: &adw::Application) {
     ui::style(include_str!("style.css"));
-    ui::about(app, APP_ID, "Files");
+    ui::about!(app, APP_ID, "Files");
     let a = app.clone();
     ui::action(app, app, "app", "quit", &["<Control>q"], move || a.windows().iter().for_each(|w| w.close()));
     app.set_accels_for_action("window.close", &["<Control>w"]);
