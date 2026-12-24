@@ -1432,9 +1432,10 @@ impl Window {
     fn fill_sidebar(self: &Rc<Self>, drives: Vec<places::Drive>) {
         self.sidebar.remove_all();
         self.targets.borrow_mut().clear();
-        let add = |icon: &str, name: &str, target: Target, button: Option<gtk::Button>| {
+        let named = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
+        let add = |icon: gio::Icon, name: &str, target: Target, button: Option<gtk::Button>| {
             let b = gtk::Box::builder().spacing(10).build();
-            b.append(&gtk::Image::from_icon_name(icon));
+            b.append(&gtk::Image::from_gicon(&icon));
             b.append(&gtk::Label::builder().label(name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
             if let Some(x) = button {
                 b.append(&x);
@@ -1478,9 +1479,9 @@ impl Window {
         };
         let folders = places::folders();
         for (icon, name, p) in &folders {
-            add(icon, name, Target::Go(Place::Folder(p.clone())), None);
+            add(named(icon), name, Target::Go(Place::Folder(p.clone())), None);
         }
-        add("user-trash-symbolic", "Trash", Target::Go(Place::Trash), None);
+        add(named("user-trash-symbolic"), "Trash", Target::Go(Place::Trash), None);
         let first_bookmark = self.targets.borrow().len();
         for (name, p) in self.bookmarks.list().into_iter().filter(|(_, p)| (remote::is_remote(p) || p.is_dir()) && !folders.iter().any(|f| f.2 == *p)) {
             let x = ui::icon_button("window-close-symbolic", "Remove Bookmark");
@@ -1492,10 +1493,10 @@ impl Window {
                     w.refresh_sidebar();
                 }
             });
-            add("folder-symbolic", &name, Target::Go(Place::Folder(p)), Some(x));
+            add(named("folder-symbolic"), &name, Target::Go(Place::Folder(p)), Some(x));
         }
         let first_drive = self.targets.borrow().len();
-        add("drive-harddisk-symbolic", "Computer", Target::Go(Place::Folder("/".into())), None);
+        add(named("drive-harddisk-symbolic"), "Computer", Target::Go(Place::Folder("/".into())), None);
         for d in drives {
             let icon = if d.removable { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" };
             match d.mount.clone() {
@@ -1509,9 +1510,9 @@ impl Window {
                             w.eject(d.clone());
                         }
                     });
-                    add(icon, &name, Target::Go(Place::Folder(m)), Some(x));
+                    add(named(icon), &name, Target::Go(Place::Folder(m)), Some(x));
                 }
-                None => add(icon, &d.name, Target::Mount(d.device.clone()), None),
+                None => add(named(icon), &d.name, Target::Mount(d.device.clone()), None),
             }
         }
         // servers and accounts, when there is something that reaches them
@@ -1536,10 +1537,10 @@ impl Window {
                         });
                         x
                     });
-                    add(r.kind.icon, &r.name, Target::Remote(r.clone()), x);
+                    add(r.kind.icon(), &r.name, Target::Remote(r.clone()), x);
                 }
                 if !cloud {
-                    add("list-add-symbolic", "Add a Server…", Target::AddServer, None);
+                    add(named("list-add-symbolic"), "Add a Server…", Target::AddServer, None);
                 }
             }
         }

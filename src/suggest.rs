@@ -202,7 +202,7 @@ pub fn all(text: &str, found: &[Found], at: &(Option<PathBuf>, String), places: 
             Some(r) => (format!("Open {}", r.name), r.kind.label, Act::Remote(r.clone())),
             None => (format!("Connect to {}", a.host), remote::kind(a.kind).label, Act::Connect(a.clone())),
         };
-        out.push(Suggestion { icon: icon(remote::kind(a.kind).icon), title, about: about.into(), text: None, act });
+        out.push(Suggestion { icon: remote::kind(a.kind).icon(), title, about: about.into(), text: None, act });
         return out;
     }
     let plain = !query.is_empty() && !query.contains('/') && !query.starts_with(['~', '.']);
@@ -211,7 +211,7 @@ pub fn all(text: &str, found: &[Found], at: &(Option<PathBuf>, String), places: 
             out.push(Suggestion { icon: icon(i), title: name.clone(), about: short(p), text: Some(format!("{}/", short(p).trim_end_matches('/'))), act: Act::Go(p.clone()) });
         }
         for r in remotes.iter().filter(|r| fits(&r.name, query) || fits(r.kind.label, query)).take(3) {
-            out.push(Suggestion { icon: icon(r.kind.icon), title: r.name.clone(), about: r.kind.label.into(), text: None, act: Act::Remote(r.clone()) });
+            out.push(Suggestion { icon: r.kind.icon(), title: r.name.clone(), about: r.kind.label.into(), text: None, act: Act::Remote(r.clone()) });
         }
     }
     let known: Vec<PathBuf> = places.iter().filter(|_| !out.is_empty()).map(|p| p.2.clone()).collect();
