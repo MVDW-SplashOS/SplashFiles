@@ -135,10 +135,10 @@ fn terminal(id: &str, command: &Path, folder: &Path) -> Vec<OsString> {
     vec![command.into(), place]
 }
 
-/// For Open in Terminal: Ghostty, or another that is there.
+/// For Open in Terminal: the SplashOS Terminal, or another that is there.
 pub fn terminal_app() -> Option<gio::AppInfo> {
     let mut all: Vec<gio::AppInfo> = gio::AppInfo::all().into_iter().filter(|a| a.should_show() && categories(a).split(';').any(|c| c == "TerminalEmulator")).collect();
-    all.sort_by_key(|a| !a.id().is_some_and(|i| i.starts_with("com.mitchellh.ghostty")));
+    all.sort_by_key(|a| !a.id().is_some_and(|i| i.starts_with("com.splashos.Terminal")));
     all.into_iter().next()
 }
 
