@@ -131,6 +131,38 @@ fn main() {
     assert_eq!(names(&w)[4..].last().unwrap(), "notes 2.txt");
     act(&w.window, "win.sort", Some("name"));
 
+    // new files: ours, and a template that comes later
+    put("Templates/Letters/Dear all.md", "Dear all,");
+    for (what, name, text) in [("text", "empty.txt", ""), ("empty", "nothing", ""), ("folder", "Box", ""), ("template", "to sam.md", "Dear all,")] {
+        let target = if what == "template" { format!("template:{}/Templates/Letters/Dear all.md", home.display()) } else { what.into() };
+        act(&w.window, "win.new", Some(&target));
+        settle(400);
+        if what == "text" {
+            shot(&w.window, "new");
+        }
+        answer(&w, Some(name), "yes");
+        settle(300);
+        assert!(home.join(name).is_dir() == (what == "folder") && names(&w).contains(&name.to_string()), "{name}");
+        if what != "folder" {
+            assert_eq!(read(&home.join(name)), text);
+        }
+    }
+    // an empty one is a text, for apps too
+    pick(&w, &["empty.txt"]);
+    let empty = splash_files::items::info(&home.join("empty.txt")).unwrap();
+    assert_eq!(splash_files::items::content_type(&empty).as_deref(), Some("text/plain"));
+    act(&w.window, "win.new", Some("templates"));
+    settle(400);
+    assert_eq!(names(&w), ["Letters"]);
+    act(&w.window, "win.back", None);
+    settle(400);
+    for f in ["empty.txt", "nothing", "to sam.md"] {
+        std::fs::remove_file(home.join(f)).unwrap();
+    }
+    std::fs::remove_dir(home.join("Box")).unwrap();
+    std::fs::remove_dir_all(home.join("Templates")).unwrap();
+    settle(900);
+
     // rename, and take it back
     pick(&w, &["notes 2.txt"]);
     let x = w.clone();

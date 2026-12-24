@@ -1,5 +1,6 @@
 //! The files as the views show them: icons, thumbnails, order.
 
+use crate::newfile;
 use gtk::{gdk, gdk_pixbuf, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -31,12 +32,17 @@ pub fn info(p: &Path) -> Option<gio::FileInfo> {
     Some(i)
 }
 
+/// What kind of file it is, also of one without a byte in it.
+pub fn content_type(i: &gio::FileInfo) -> Option<String> {
+    newfile::content_type(i)
+}
+
 pub fn modified(i: &gio::FileInfo) -> i64 {
     i.attribute_uint64("time::modified") as i64
 }
 
 pub fn kind(i: &gio::FileInfo) -> String {
-    if is_dir(i) { "Folder".into() } else { i.content_type().map(|t| gio::content_type_get_description(&t).into()).unwrap_or_default() }
+    if is_dir(i) { "Folder".into() } else { content_type(i).map(|t| gio::content_type_get_description(&t).into()).unwrap_or_default() }
 }
 
 /// "Today 14:05", "12 Dec", "12 Dec 2024".
@@ -96,14 +102,16 @@ impl Thumbnails {
     /// The icon now, the picture when it is there. The image's name says
     /// which file it is for: views use their images again.
     pub fn show(self: &Rc<Self>, i: &gio::FileInfo, image: &gtk::Image) {
-        match i.icon() {
+        // the icon GLib gives an empty file says nothing
+        let icon = if i.size() == 0 && !is_dir(i) { content_type(i).map(|t| gio::content_type_get_icon(&t)) } else { i.icon() };
+        match icon {
             Some(icon) => image.set_from_gicon(&icon),
             None => image.set_icon_name(Some("text-x-generic")),
         }
         image.remove_css_class("thumbnail");
         let Some(p) = path(i) else { return };
         image.set_widget_name(&p.to_string_lossy());
-        if is_dir(i) || i.size() > MAX_PICTURE || !i.content_type().is_some_and(|t| t.starts_with("image/")) {
+        if is_dir(i) || i.size() > MAX_PICTURE || !content_type(i).is_some_and(|t| t.starts_with("image/")) {
             return;
         }
         let time = modified(i);

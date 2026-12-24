@@ -4,6 +4,7 @@ pub mod find;
 pub mod folder;
 pub mod gui;
 pub mod items;
+pub mod newfile;
 pub mod ops;
 pub mod places;
 pub mod trash;

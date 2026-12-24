@@ -3,6 +3,7 @@
 
 mod chooser_ui;
 
+use crate::newfile::{self, New};
 use crate::dialogs;
 use crate::find;
 use crate::folder::Folder;
@@ -125,6 +126,13 @@ enum Target {
     Mount(String),
 }
 
+/// New Folder and New File, with the templates there are now.
+fn new_items(menu: &gio::Menu) {
+    menu.remove_all();
+    menu.append(Some("New _Folder…"), Some("win.new-folder"));
+    menu.append_submenu(Some("New F_ile"), &newfile::menu("win.new", newfile::templates().as_deref()));
+}
+
 impl Window {
     pub fn new(app: &adw::Application, start: Place) -> Rc<Window> {
         let settings = ui::Settings::open("splash-files");
@@ -190,7 +198,7 @@ impl Window {
             sort.append(Some(l), Some(&format!("win.sort::{t}")));
         }
         for section in [
-            &[("New _Folder…", "win.new-folder"), ("_Paste", "win.paste"), ("_Undo", "win.undo")][..],
+            &[("_Paste", "win.paste"), ("_Undo", "win.undo")][..],
             &[("_Hidden Files", "win.hidden"), ("_Bookmark This Folder", "win.bookmark"), ("Open in _Terminal", "win.terminal")],
             &[("New _Window", "win.window"), ("_About Files", "app.about")],
         ] {
@@ -199,7 +207,17 @@ impl Window {
             menu.append_section(None, &m);
         }
         menu.insert_section(1, Some("Sort By"), &sort);
-        header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").primary(true).build());
+        let new = gio::Menu::new();
+        menu.prepend_section(None, &new);
+        new_items(&new);
+        let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").primary(true).build();
+        // the templates there are now
+        menu_button.connect_active_notify(move |b| {
+            if b.is_active() {
+                new_items(&new);
+            }
+        });
+        header.pack_end(&menu_button);
         let list_button = gtk::ToggleButton::builder().icon_name("view-list-symbolic").tooltip_text("Show as a List").active(settings.string("view").as_deref() == Some("list")).build();
         header.pack_end(&list_button);
         let search_button = gtk::ToggleButton::builder().icon_name("edit-find-symbolic").tooltip_text("Search").build();
@@ -428,12 +446,15 @@ impl Window {
                     add(&[("Open _Folder", "win.reveal")]);
                 }
                 add(&[("Cu_t", "win.cut"), ("_Copy", "win.copy"), ("_Rename…", "win.rename")]);
-                let archive = matches!(one.as_slice(), [i] if i.content_type().is_some_and(|t| dialogs::archive_type(&t)));
+                let archive = matches!(one.as_slice(), [i] if items::content_type(i).is_some_and(|t| dialogs::archive_type(&t)));
                 add(&[if archive { ("E_xtract", "win.extract") } else { ("C_ompress…", "win.compress") }]);
                 add(&[("_Move to Trash", "win.trash"), ("_Properties", "win.properties")]);
             }
             (false, false) => {
-                add(&[("New _Folder…", "win.new-folder"), ("_Paste", "win.paste")]);
+                let new = gio::Menu::new();
+                new_items(&new);
+                m.append_section(None, &new);
+                add(&[("_Paste", "win.paste")]);
                 add(&[("Open in _Terminal", "win.terminal"), ("_Properties", "win.properties")]);
             }
         }
@@ -651,7 +672,7 @@ impl Window {
         on("open", &[], |w| w.open_selected());
         on("open-with", &[], |w| {
             let i = w.selected_infos();
-            let Some(kind) = i.first().and_then(|i| i.content_type()) else { return };
+            let Some(kind) = i.first().and_then(items::content_type) else { return };
             dialogs::open_with(&w.window, w.selected().iter().map(gio::File::for_path).collect(), &kind);
         });
         on("reveal", &[], |w| {
@@ -664,6 +685,17 @@ impl Window {
         on("paste", &["<Control>v"], |w| w.spawn(|w| async move { w.paste().await }));
         on("rename", &["F2"], |w| w.spawn(|w| async move { w.rename().await }));
         on("new-folder", &["<Control><Shift>n"], |w| w.spawn(|w| async move { w.new_folder().await }));
+        let new = gio::SimpleAction::new("new", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(self);
+        new.connect_activate(move |_, what| {
+            let (Some(w), Some(what)) = (weak.upgrade(), what.and_then(|w| w.str())) else { return };
+            if what == newfile::TEMPLATES {
+                w.show_templates();
+            } else if let Some(new) = New::parse(what) {
+                w.spawn(|w| async move { w.make(new).await });
+            }
+        });
+        self.window.add_action(&new);
         on("trash", &["Delete"], |w| {
             let p = w.selected();
             // in the trash, Delete means for good
@@ -813,7 +845,7 @@ impl Window {
         self.trash_bar.set_visible(to == Place::Trash);
         self.window.action_set_enabled("win.back", !self.back.borrow().is_empty());
         self.window.action_set_enabled("win.forward", !self.forward.borrow().is_empty());
-        for a in ["win.up", "win.paste", "win.new-folder", "win.bookmark", "win.search"] {
+        for a in ["win.up", "win.paste", "win.new-folder", "win.new", "win.bookmark", "win.search"] {
             self.window.action_set_enabled(a, to != Place::Trash);
         }
         self.window.action_set_enabled("win.terminal", to != Place::Trash && glib::find_program_in_path("ghostty").is_some());
@@ -983,7 +1015,7 @@ impl Window {
             }
         }
         for i in &s {
-            let (Some(p), Some(kind)) = (items::path(i), i.content_type()) else { continue };
+            let (Some(p), Some(kind)) = (items::path(i), items::content_type(i)) else { continue };
             if items::is_dir(i) {
                 Window::new(&self.app, Place::Folder(p)).window.present();
                 continue;
@@ -1137,12 +1169,30 @@ impl Window {
     }
 
     async fn new_folder(self: &Rc<Self>) {
+        self.make(New::Folder).await;
+    }
+
+    /// Something new in this folder.
+    pub async fn make(self: &Rc<Self>, new: New) {
         let Some(dir) = self.folder() else { return };
-        let name = ops::free_name(&dir.join("New Folder")).file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let Some(name) = dialogs::ask_name(&self.window, "New Folder", "_Create", &dir, &name, None, true).await else { return };
-        match std::fs::create_dir(dir.join(&name)) {
-            Ok(()) => self.want(vec![dir.join(name)]),
-            Err(e) => dialogs::failed(&self.window, "The Folder Was Not Made", &[ops::explain(&e)]),
+        let name = ops::free_name(&dir.join(new.name())).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let folder = new == New::Folder;
+        let Some(name) = dialogs::ask_name(&self.window, new.title(), "_Create", &dir, &name, None, folder).await else { return };
+        let to = dir.join(name);
+        let path = to.clone();
+        // a template can be large
+        match gio::spawn_blocking(move || new.make(&path)).await {
+            Ok(Ok(())) => self.want(vec![to]),
+            Ok(Err(e)) => dialogs::failed(&self.window, if folder { "The Folder Was Not Made" } else { "The File Was Not Made" }, &[ops::explain(&e)]),
+            Err(_) => self.say("The file was not made"),
+        }
+    }
+
+    fn show_templates(self: &Rc<Self>) {
+        let Some(dir) = newfile::templates() else { return };
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => self.go(Place::Folder(dir)),
+            Err(e) => dialogs::failed(&self.window, "The Folder Cannot Be Opened", &[ops::explain(&e)]),
         }
     }
 

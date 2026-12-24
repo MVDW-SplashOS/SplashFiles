@@ -8,6 +8,9 @@ GNOME Files (Nautilus). The code is new.
 - **Copy and move** by clipboard (also with other file managers) and by
   dragging. Names that are taken are asked about before anything starts:
   skip, keep both or replace; folders are merged. Progress, and Stop.
+- **New files**: a folder, an empty text file, document or file, or a copy of
+  a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`), with a menu
+  for each folder in there. The desktop has the same menu.
 - **Undo** for moving, renaming and the trash.
 - **Trash**: of the home folder and of other drives, restoring to where
   things were.
@@ -34,6 +37,7 @@ have), tabs, searching inside files, and thumbnails of anything but pictures.
 | `src/ops.rs` | copying, moving, renaming, deleting |
 | `src/trash.rs` | reading, restoring and emptying the trash |
 | `src/places.rs` | the sidebar: folders, bookmarks, drives |
+| `src/newfile.rs` | new files and templates; SplashShell has the same file |
 | `src/find.rs` | search |
 | `src/folder.rs` | a folder that follows its changes |
 | `src/items.rs` | icons, thumbnails, order |

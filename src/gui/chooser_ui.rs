@@ -27,7 +27,7 @@ impl Shown {
             return false;
         }
         let name = i.name();
-        let kind = i.content_type();
+        let kind = crate::items::content_type(i);
         self.filter.as_ref().is_none_or(|f| f.matches(&name.to_string_lossy(), kind.as_deref()))
     }
 }
