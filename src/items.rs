@@ -54,11 +54,16 @@ pub fn kind(i: &gio::FileInfo) -> String {
 
 /// "Today 14:05", "12 Dec", "12 Dec 2024".
 pub fn when(unix: i64) -> String {
-    let (Ok(t), Ok(now)) = (glib::DateTime::from_unix_local(unix), glib::DateTime::now_local()) else { return String::new() };
-    let days = |t: &glib::DateTime| t.year() * 366 + t.day_of_year();
-    let f = match days(&now) - days(&t) {
-        0 => "Today %H:%M",
-        1 => "Yesterday %H:%M",
+    glib::DateTime::now_local().map(|now| when_at(unix, &now)).unwrap_or_default()
+}
+
+fn when_at(unix: i64, now: &glib::DateTime) -> String {
+    let Ok(t) = glib::DateTime::from_unix_local(unix) else { return String::new() };
+    let day = |t: &glib::DateTime| t.ymd();
+    let f = match () {
+        _ if day(&t) == day(now) => "Today %H:%M",
+        // also on the first of January
+        _ if now.add_days(-1).is_ok_and(|y| day(&y) == day(&t)) => "Yesterday %H:%M",
         _ if t.year() == now.year() => "%-d %b",
         _ => "%-d %b %Y",
     };
@@ -164,5 +169,24 @@ impl Thumbnails {
                 this.next();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_in_words() {
+        let at = |y, m, d| glib::DateTime::from_local(y, m, d, 12, 0, 0.0).unwrap();
+        let say = |t: &glib::DateTime, now: &glib::DateTime| when_at(t.to_unix(), now);
+        assert_eq!(say(&at(2026, 12, 25), &at(2026, 12, 25)), "Today 12:00");
+        assert_eq!(say(&at(2026, 12, 24), &at(2026, 12, 25)), "Yesterday 12:00");
+        // the first day of a year, after a common one and a leap year
+        assert_eq!(say(&at(2026, 12, 31), &at(2027, 1, 1)), "Yesterday 12:00");
+        assert_eq!(say(&at(2028, 12, 31), &at(2029, 1, 1)), "Yesterday 12:00");
+        assert_ne!(say(&at(2026, 12, 30), &at(2027, 1, 1)), "Yesterday 12:00");
+        assert!(say(&at(2026, 12, 23), &at(2026, 12, 25)).starts_with("23 "));
+        assert!(say(&at(2025, 12, 25), &at(2026, 12, 25)).ends_with(" 2025"));
     }
 }
