@@ -39,7 +39,7 @@ GNOME Files (Nautilus). The code is new.
 Programs and `.desktop` files are never started from here, only opened as
 the files they are.
 
-Not there yet: tabs, searching inside files, and thumbnails of anything but
+Not there yet: tabs, and thumbnails of anything but
 pictures.
 
 ### Servers and cloud storage
@@ -72,7 +72,7 @@ its own with a file of its own: giving up halfway leaves nothing behind.
 | `src/places.rs` | the sidebar: folders, bookmarks, drives |
 | `src/suggest.rs` | what the path bar offers |
 | `src/newfile.rs` | new files and templates; SplashShell has the same file |
-| `src/find.rs` | search |
+| `src/find.rs` | search: names, then what is in the files and pictures (SplashSearch) |
 | `src/folder.rs` | a folder that follows its changes |
 | `src/items.rs` | icons, thumbnails, order |
 | `src/dialogs.rs` | questions, properties, archives |

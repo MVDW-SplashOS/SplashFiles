@@ -1,4 +1,4 @@
-//! Search by name below a folder.
+//! Search below a folder: by name, and by what is in the files.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,29 @@ pub fn find(dir: &Path, text: &str, hidden: bool, stop: &AtomicBool) -> Vec<Path
     out
 }
 
+/// Files that say it, or show it: what `splash-search` knows of this folder.
+/// The best first; those with the words in their name are left to [`find`].
+pub fn inside(dir: &Path, text: &str, stop: &AtomicBool) -> Vec<PathBuf> {
+    use splash_search_client::{available, Answer, Search, Why};
+    if !available() {
+        return vec![];
+    }
+    let (to, answers) = std::sync::mpsc::channel();
+    let Some(mut s) = Search::start(move |a| drop(to.send(a))) else { return vec![] };
+    if s.ask(text, Some(dir), 200).is_none() {
+        return vec![];
+    }
+    let end = Instant::now() + Duration::from_secs(15);
+    while !stop.load(Relaxed) && Instant::now() < end {
+        match answers.recv_timeout(Duration::from_millis(100)) {
+            Ok(Answer::Found { found, last: true, .. }) => return found.into_iter().filter(|f| f.why != Why::Name).map(|f| f.path).collect(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +75,25 @@ mod tests {
         assert_eq!(go("photo HOLI", false), ["Holiday photo.jpg", "a/b/photo of holiday.png"]);
         assert_eq!(go("photo", true).len(), 3);
         assert!(find(&d, "photo", false, &AtomicBool::new(true)).len() <= 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn finds_what_is_inside() {
+        let d = temp("inside");
+        let program = d.join("search");
+        let one = |p: &str, why: &str| format!(r#"{{"path":"{}/{p}","kind":"other","why":"{why}"}}"#, d.display());
+        let answer = |n: &str, last: bool| format!(r#"{{"n":1,"found":[{n}],"last":{last}}}"#);
+        let (first, all) = (answer(&one("named", "name"), false), answer(&[one("named", "name"), one("said", "text"), one("seen", "seen")].join(","), true));
+        std::fs::write(&program, format!("#!/bin/sh\nread q; echo \"$q\" > {}/asked\ncat <<'E'\n{first}\n{all}\nE\nread end\n", d.display())).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("SPLASH_SEARCH", &program);
+        assert_eq!(inside(&d, "a cat", &AtomicBool::new(false)), [d.join("said"), d.join("seen")]);
+        let asked = std::fs::read_to_string(d.join("asked")).unwrap();
+        assert!(asked.contains("\"a cat\"") && asked.contains(d.to_str().unwrap()), "{asked}");
+        assert!(inside(&d, "a cat", &AtomicBool::new(true)).is_empty());
+        std::env::set_var("SPLASH_SEARCH", d.join("none"));
+        assert!(inside(&d, "a cat", &AtomicBool::new(false)).is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -223,7 +223,18 @@ fn main() {
     assert_eq!((w.place(), w.selected()), (Place::Folder(home.clone()), vec![home.join("Music")]));
 
     // search below the folder
+    // (splash-search, which knows a file that says it: after the names)
+    let knows = std::env::temp_dir().join(format!("splash-files-knows-{}", std::process::id()));
+    let said = home.join("Archive plan.md");
+    std::fs::write(&knows, format!("#!/bin/sh\nread q\ncase \"$q\" in *walrus*) echo '{{\"n\":1,\"found\":[{{\"path\":\"{}\",\"kind\":\"other\",\"why\":\"text\"}}],\"last\":true}}' ;; *) echo '{{\"n\":1,\"found\":[],\"last\":true}}' ;; esac\nread end\n", said.display())).unwrap();
+    std::fs::set_permissions(&knows, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::env::set_var("SPLASH_SEARCH", &knows);
     act(&w.window, "win.search", None);
+    w.search.set_text("walrus");
+    settle(1200);
+    assert_eq!(names(&w), ["Archive plan.md"]);
+    std::fs::remove_file(&knows).unwrap();
+    std::env::set_var("SPLASH_SEARCH", "/nowhere/splash-search");
     w.search.set_text("sam letter");
     settle(700);
     assert_eq!(names(&w), ["letter from Sam.txt"]);

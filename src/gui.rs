@@ -891,8 +891,9 @@ impl Window {
         let hidden = self.hidden.get();
         self.spawn(|w| async move {
             let s = stop.clone();
-            let found = gio::spawn_blocking(move || find::find(&dir, &text, hidden, &s)).await.unwrap_or_default();
-            if stop.swap(true, Relaxed) {
+            let (d, t) = (dir.clone(), text.clone());
+            let found = gio::spawn_blocking(move || find::find(&d, &t, hidden, &s)).await.unwrap_or_default();
+            if stop.load(Relaxed) {
                 return;
             }
             let store = gio::ListStore::new::<gio::FileInfo>();
@@ -900,6 +901,18 @@ impl Window {
             let infos: Vec<gio::FileInfo> = found.iter().filter_map(|p| items::info(p)).collect();
             store.extend_from_slice(&infos);
             w.filtered.set_model(Some(&store));
+            // "Nothing Found" waits for what is in the files
+            if !infos.is_empty() {
+                w.items_changed();
+            }
+            // then those that say it, or show it
+            let s = stop.clone();
+            let inside = gio::spawn_blocking(move || find::inside(&dir, &text, &s)).await.unwrap_or_default();
+            if stop.swap(true, Relaxed) {
+                return;
+            }
+            let more: Vec<gio::FileInfo> = inside.iter().filter(|p| !found.contains(p)).filter_map(|p| items::info(p)).collect();
+            store.extend_from_slice(&more);
             w.items_changed();
         });
     }
