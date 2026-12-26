@@ -325,7 +325,7 @@ impl Window {
             b.append(&label);
             item.set_child(Some(&b));
             if let Some(w) = weak.upgrade() {
-                w.equip(&b, item);
+                w.equip_cell(&b, item);
             }
         });
         let thumbs = self.thumbs.clone();
@@ -368,7 +368,7 @@ impl Window {
             b.append(&gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::Middle).xalign(0.0).build());
             item.set_child(Some(&b));
             if let Some(w) = weak.upgrade() {
-                w.equip(&b, item);
+                w.equip_cell(&b, item);
             }
         });
         let (thumbs, weak) = (self.thumbs.clone(), Rc::downgrade(self));
@@ -400,8 +400,20 @@ impl Window {
         self.columns.sort_by_column(Some(at), if down { gtk::SortType::Descending } else { gtk::SortType::Ascending });
     }
 
+    /// [`equip`](Self::equip) for all of the cell that `content` comes into,
+    /// also what it leaves free around itself.
+    fn equip_cell(self: &Rc<Self>, content: &gtk::Box, item: &gtk::ListItem) {
+        let (weak, it, done) = (Rc::downgrade(self), item.downgrade(), Cell::new(false));
+        content.connect_realize(move |c| {
+            let (Some(w), Some(it), Some(cell)) = (weak.upgrade(), it.upgrade(), c.parent()) else { return };
+            if !done.replace(true) {
+                w.equip(&cell, &it);
+            }
+        });
+    }
+
     /// Right click, dragging away and dropping on an item.
-    fn equip(self: &Rc<Self>, child: &gtk::Box, item: &gtk::ListItem) {
+    fn equip(self: &Rc<Self>, child: &gtk::Widget, item: &gtk::ListItem) {
         let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let (weak, it) = (Rc::downgrade(self), item.downgrade());
         click.connect_pressed(move |g, _, x, y| {
@@ -430,9 +442,22 @@ impl Window {
             if !w.selection.is_selected(it.position()) {
                 w.selection.select_item(it.position(), true);
             }
-            let icon = s.widget().map(|c| gtk::WidgetPaintable::new(Some(&c)));
+            let icon = s.widget().and_then(|c| c.first_child()).map(|c| gtk::WidgetPaintable::new(Some(&c)));
             s.set_icon(icon.as_ref(), 20, 20);
             Some(provider(&w.selected(), false))
+        });
+        // GTK waits a tenth of a second before it drags: until then the
+        // rectangle that selects would take the pointer
+        let from = Rc::new(Cell::new((0.0, 0.0)));
+        let f = from.clone();
+        drag.connect_begin(move |g, _| f.set(g.point(None).unwrap_or_default()));
+        let weak = Rc::downgrade(self);
+        drag.connect_update(move |g, _| {
+            let (Some(w), Some((x, y)), (fx, fy)) = (weak.upgrade(), g.point(None), from.get()) else { return };
+            let far = g.widget().map_or(8, |w| w.settings().gtk_dnd_drag_threshold()) as f64;
+            if !w.is_trash() && ((x - fx).abs() > far || (y - fy).abs() > far) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
         });
         child.add_controller(drag);
 
