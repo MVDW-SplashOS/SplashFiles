@@ -47,13 +47,14 @@ fn place(uri: &str) -> Option<PathBuf> {
 /// Videos often begin black: from a little later, and not the darkest.
 fn still(p: &Path, to: &Path, video: bool) -> bool {
     let scale = format!("{}scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease", if video { "thumbnail=24," } else { "" });
-    let at = |seconds: &str| {
+    let from = |start: &[&str]| {
         // files are not trusted to end, nor to stay on this computer
-        let done = Command::new("timeout").args(["20", "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file", "-ss", seconds, "-i"]).arg(p)
+        let done = Command::new("timeout").args(["20", "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file"]).args(start).arg("-i").arg(p)
             .args(["-map", "0:v:0", "-frames:v", "1", "-vf", &scale, "-c:v", "png", "-f", "image2", "-update", "1", "-y"].map(OsStr::new)).arg(to)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         // past the end of a short one: no error, and no picture
         done.is_ok_and(|s| s.success()) && to.metadata().is_ok_and(|m| m.len() > 0)
     };
-    video && at("20") || at("0")
+    // not "-ss 0": that skips all of an animated WebP
+    video && from(&["-ss", "20"]) || from(&[])
 }

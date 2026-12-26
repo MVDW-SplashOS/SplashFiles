@@ -681,11 +681,25 @@ fn pictures(home: &Path) {
     assert_eq!(shows(&film), Some((256, 144)));
     assert_eq!(shows(&make("tall.mp4", "testsrc2=s=180x320:r=5:d=30 -c:v mpeg4")), Some((144, 256)));
     assert_eq!(kept(), 2);
+    // WebP, still and moving: ffmpeg cannot write it, so one pixel by hand
+    let chunk = |name: &[u8], data: &[u8]| [name, &(data.len() as u32).to_le_bytes(), data, &[0][..data.len() % 2]].concat();
+    let webp = |name: &str, chunks: &[Vec<u8>]| {
+        let p = dir.join(name);
+        std::fs::write(&p, chunk(b"RIFF", &[b"WEBP".to_vec(), chunks.concat()].concat())).unwrap();
+        p
+    };
+    let pixel = chunk(b"VP8L", b"\x2f\0\0\0\x10\x07\x10\x11\x11\x88\x88\xfe\x07");
+    // place 0,0 and size 1x1 (both less one), 100 ms
+    let frame = chunk(b"ANMF", &[&[0; 12][..], &[100, 0, 0, 0], &pixel].concat());
+    let moving = [chunk(b"VP8X", &[0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0]), chunk(b"ANIM", &[0; 6]), frame.clone(), frame];
+    assert_eq!(shows(&webp("still.webp", &[pixel])), Some((256, 256)));
+    assert_eq!(shows(&webp("moving.webp", &moving)), Some((256, 256)));
+    assert_eq!(kept(), 4);
     // from what was kept, by a window that comes later
     let time = std::os::unix::fs::MetadataExt::mtime(&film.metadata().unwrap());
     assert!(splash_files::thumbs::load(&film, true, time).unwrap().option("tEXt::Thumb::URI").is_some());
     let broken = dir.join("broken.mp4");
     std::fs::write(&broken, "no film").unwrap();
     assert!(splash_files::thumbs::load(&broken, true, 1).is_none());
-    assert_eq!(kept(), 2);
+    assert_eq!(kept(), 4);
 }
