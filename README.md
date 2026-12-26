@@ -11,6 +11,9 @@ GNOME Files (Nautilus). The code is new.
 - **New files**: a folder, an empty text file, document or file, or a copy of
   a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`), with a menu
   for each folder in there. The desktop has the same menu.
+- **Tabs**: Ctrl+T, or a middle click on a folder, here or in the sidebar.
+  Each keeps its own way back, search and selection. They can be dragged to
+  another window, or out of it; files can be dropped on them.
 - **Undo** for moving, renaming and the trash.
 - **Trash**: of the home folder and of other drives, restoring to where
   things were.
@@ -40,8 +43,7 @@ GNOME Files (Nautilus). The code is new.
 Programs and `.desktop` files are never started from here, only opened as
 the files they are.
 
-Not there yet: tabs, and thumbnails of anything but
-pictures.
+Not there yet: thumbnails of anything but pictures and videos.
 
 ### Servers and cloud storage
 
@@ -80,6 +82,7 @@ its own with a file of its own: giving up halfway leaves nothing behind.
 | `src/chooser.rs` | the portal backend: requests and answers over D-Bus |
 | `src/gui/chooser_ui.rs` | the window as a file chooser |
 | `src/gui/path_ui.rs` | typing in the path bar |
+| `src/gui/tabs_ui.rs` | tabs: what each keeps, and switching |
 | `src/gui/remotes_ui.rs` | servers and accounts: opening, closing, adding servers |
 | `src/gui.rs` | the window |
 
@@ -90,6 +93,10 @@ its own with a file of its own: giving up halfway leaves nothing behind.
 | F2, Delete, Shift+Delete | rename, trash, delete for good |
 | Ctrl+H, Ctrl+D | hidden files, bookmark |
 | Ctrl+Shift+N | new folder |
+| Ctrl+T, Ctrl+W | new tab, close it (the last one: the window) |
+| Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 to Alt+9 | go to another tab |
+| Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | move the tab |
+| Ctrl+Enter, Shift+Enter | open the folder in a tab, in a window |
 
 ## Building
 

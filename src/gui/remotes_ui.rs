@@ -38,9 +38,7 @@ impl Window {
     }
 
     fn leave(self: &Rc<Self>, r: &Remote) {
-        if self.folder().is_some_and(|f| f.starts_with(r.path())) {
-            self.go(Place::Folder(glib::home_dir()));
-        }
+        self.leave_below(&r.path());
     }
 
     /// true when it is closed now.
@@ -86,9 +84,13 @@ impl Window {
 
     /// Settings linked an account, removed one or switched it.
     pub(super) fn remotes_changed(self: &Rc<Self>) {
-        let here = self.folder().filter(|f| remote::is_remote(f));
-        if here.is_some_and(|f| !shown().iter().any(|r| f.starts_with(r.path()))) {
-            self.go(Place::Folder(glib::home_dir()));
+        let left = shown();
+        for place in (0..self.tabs.n_pages()).map(|i| self.place_of(&self.tabs.nth_page(i))) {
+            if let Place::Folder(f) = place {
+                if remote::is_remote(&f) && !left.iter().any(|r| f.starts_with(r.path())) {
+                    self.leave_below(&f);
+                }
+            }
         }
         self.refresh_sidebar();
     }

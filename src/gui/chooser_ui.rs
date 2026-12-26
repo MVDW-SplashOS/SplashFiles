@@ -180,6 +180,7 @@ impl Window {
         }
         let state = Rc::new(State { request, done: RefCell::new(Some(done)), name: name.clone(), filters, filter_list, choices, accept: accept.clone() });
         w.chooser.replace(Some(state.clone()));
+        w.window.action_set_enabled("win.new-tab", false);
 
         let weak = Rc::downgrade(&w);
         accept.connect_clicked(move |_| {

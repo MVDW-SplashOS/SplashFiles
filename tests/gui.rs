@@ -138,6 +138,14 @@ fn main() {
         let _ = std::fs::remove_dir_all(home);
         return println!("gui: servers passed");
     }
+    if only != "files" {
+        tabs(&app, &home);
+    }
+    if only == "tabs" {
+        w.window.destroy();
+        let _ = std::fs::remove_dir_all(home);
+        return println!("gui: tabs passed");
+    }
     // folders first, numbers as numbers, no hidden files
     assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures", "Archive plan.md", "notes 2.txt", "notes 10.txt", "sunset.png"]);
     shot(&w.window, "grid");
@@ -501,6 +509,120 @@ fn side(w: &Rc<Window>, name: &str) -> Option<gtk::ListBoxRow> {
 }
 
 /// The path bar, with what it offers.
+/// Each tab keeps where it was, and takes it along to another window.
+fn tabs(app: &adw::Application, home: &Path) {
+    let many = home.join("Music/many");
+    std::fs::create_dir_all(&many).unwrap();
+    (0..300).for_each(|i| std::fs::write(many.join(format!("song {i}.txt")), "la").unwrap());
+    let at = |p: &str| Place::Folder(home.join(p));
+    let w = Window::new(app, Place::Folder(home.into()));
+    w.window.present();
+    settle(600);
+    let titles = |w: &Rc<Window>| (0..w.tabs.n_pages()).map(|i| w.tabs.nth_page(i).title().to_string()).collect::<Vec<_>>();
+    let scroll = |w: &Rc<Window>| find::<gtk::GridView>(w.pages.upcast_ref(), &|_| true).unwrap().vadjustment().unwrap();
+    assert_eq!(titles(&w), ["Home"]);
+    w.go(at("Documents"));
+    settle(300);
+    pick(&w, &["letter.txt"]);
+    act(&w.window, "win.new-tab", None);
+    settle(300);
+    // the new one is on display, and starts where the other is
+    assert_eq!((titles(&w), w.place()), (vec!["Documents".into(), "Documents".into()], at("Documents")));
+    assert!(w.selected().is_empty());
+    w.go(Place::Folder(many.clone()));
+    settle(600);
+    pick(&w, &["song 7.txt", "song 250.txt"]);
+    settle(300);
+    scroll(&w).set_value(900.0);
+    settle(200);
+    shot(&w.window, "tabs");
+    act(&w.window, "win.next-tab", None);
+    settle(300);
+    assert_eq!((w.place(), names(&w), w.selected()), (at("Documents"), vec!["deep".into(), "letter.txt".into()], vec![home.join("Documents/letter.txt")]));
+    assert_eq!(w.window.title().as_deref(), Some("Documents"));
+    act(&w.window, "win.back", None);
+    settle(300);
+    assert_eq!(w.place(), Place::Folder(home.into()));
+    // what changes behind it is there at once
+    std::fs::write(many.join("song 300.txt"), "la").unwrap();
+    settle(400);
+    act(&w.window, "win.previous-tab", None);
+    assert_eq!((names(&w).len(), w.selected().len()), (301, 2));
+    settle(600);
+    assert_eq!(scroll(&w).value(), 900.0);
+    act(&w.window, "win.back", None);
+    settle(300);
+    assert_eq!(w.place(), at("Documents"));
+
+    // a search is still there
+    act(&w.window, "win.search", None);
+    w.search.set_text("sam letter");
+    settle(900);
+    assert_eq!(names(&w), ["letter from Sam.txt"]);
+    act(&w.window, "win.next-tab", None);
+    settle(500);
+    assert!(!w.is_searching() && names(&w).contains(&"Documents".to_string()));
+    act(&w.window, "win.previous-tab", None);
+    settle(900);
+    assert_eq!((w.is_searching(), names(&w)), (true, vec!["letter from Sam.txt".into()]));
+    act(&w.window, "win.search", None);
+    act(&w.window, "win.next-tab", None);
+    settle(400);
+
+    // folders in tabs behind this one, in their order
+    pick(&w, &["Downloads", "Pictures"]);
+    act(&w.window, "win.open-tab", None);
+    assert_eq!(w.place(), Place::Folder(home.into()));
+    assert_eq!(w.tabs.n_pages(), 4);
+    pick(&w, &["notes 2.txt"]);
+    let _ = gtk::prelude::WidgetExt::activate_action(&w.window, "win.open-tab", None);
+    assert_eq!(w.tabs.n_pages(), 4, "a file is no tab");
+    let page = |w: &Rc<Window>, name: &str| (0..w.tabs.n_pages()).map(|i| w.tabs.nth_page(i)).find(|p| p.title() == name).unwrap();
+    assert_eq!(w.place_of(&page(&w, "Pictures")), at("Pictures"));
+
+    // to another window, with where it has been and the changes there
+    w.tabs.set_selected_page(&page(&w, "Documents"));
+    settle(400);
+    let other = Window::new(app, at("Music"));
+    other.window.present();
+    settle(300);
+    w.tabs.transfer_page(&page(&w, "Documents"), &other.tabs, 1);
+    other.tabs.set_selected_page(&page(&other, "Documents"));
+    settle(500);
+    assert_eq!((w.tabs.n_pages(), other.place()), (3, at("Documents")));
+    assert_ne!(w.place(), at("Documents"));
+    std::fs::write(home.join("Documents/late.txt"), "").unwrap();
+    settle(500);
+    assert!(names(&other).contains(&"late.txt".to_string()));
+    std::fs::remove_file(home.join("Documents/late.txt")).unwrap();
+    act(&other.window, "win.forward", None);
+    settle(300);
+    assert_eq!(other.place(), Place::Folder(many.clone()));
+
+    // closing: the tab, and with the last one the window
+    let windows = app.windows().len();
+    act(&other.window, "win.close-tab", None);
+    settle(400);
+    assert_eq!((other.tabs.n_pages(), other.place()), (1, at("Music")));
+    act(&other.window, "win.close-tab", None);
+    settle(400);
+    assert_eq!(app.windows().len(), windows - 1);
+    // a window that gives its last tab away goes
+    let third = Window::new(app, at("Music"));
+    third.window.present();
+    settle(300);
+    third.tabs.transfer_page(&third.tabs.nth_page(0), &w.tabs, 0);
+    settle(500);
+    assert_eq!((app.windows().len(), w.tabs.n_pages()), (windows - 1, 4));
+    // the window goes, and nothing keeps it
+    let weak = Rc::downgrade(&w);
+    w.window.close();
+    drop(w);
+    settle(500);
+    assert!(weak.upgrade().is_none(), "the window is still there");
+    std::fs::remove_dir_all(many).unwrap();
+}
+
 fn typing(w: &Rc<Window>, home: &Path) {
     // the usual folders are always there; one that is missing is made
     w.refresh_sidebar();

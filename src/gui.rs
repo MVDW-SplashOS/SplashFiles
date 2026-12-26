@@ -4,6 +4,7 @@
 mod chooser_ui;
 mod path_ui;
 mod remotes_ui;
+mod tabs_ui;
 
 use crate::newfile::{self, New};
 use crate::dialogs;
@@ -31,7 +32,7 @@ pub fn startup(app: &adw::Application) {
     ui::about!(app, APP_ID, "Files");
     let a = app.clone();
     ui::action(app, app, "app", "quit", &["<Control>q"], move || a.windows().iter().for_each(|w| w.close()));
-    app.set_accels_for_action("window.close", &["<Control>w"]);
+    app.set_accels_for_action("window.close", &["<Control><Shift>w"]);
 }
 
 pub fn activate(app: &adw::Application, files: &[gio::File]) {
@@ -93,6 +94,11 @@ pub struct Window {
     path: gtk::Box,
     pub path_stack: gtk::Stack,
     pub path_bar: path_ui::PathBar,
+    pub tabs: adw::TabView,
+    /// the one on display
+    tab: RefCell<Option<adw::TabPage>>,
+    /// the one whose menu was opened
+    tab_menu: RefCell<Option<adw::TabPage>>,
     search_bar: gtk::SearchBar,
     trash_bar: gtk::ActionBar,
     split: adw::OverlaySplitView,
@@ -143,6 +149,13 @@ fn new_items(menu: &gio::Menu) {
 
 impl Window {
     pub fn new(app: &adw::Application, start: Place) -> Rc<Window> {
+        let w = Window::bare(app);
+        w.open_tab(start, true);
+        w
+    }
+
+    /// Without a tab: one is on its way.
+    fn bare(app: &adw::Application) -> Rc<Window> {
         let settings = ui::Settings::open("splash-files");
         let hidden = Rc::new(Cell::new(settings.bool("hidden", false)));
 
@@ -181,6 +194,12 @@ impl Window {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
 
+        // the pages of the tabs are empty, and behind the files
+        let (tabs, tab_bar) = tabs_ui::build();
+        let stage = gtk::Overlay::builder().child(&tabs).build();
+        stage.add_overlay(&toasts);
+        stage.set_measure_overlay(&toasts, true);
+
         let header = adw::HeaderBar::new();
         let side_button = gtk::ToggleButton::builder().icon_name("sidebar-show-symbolic").tooltip_text("Places").visible(false).build();
         header.pack_start(&side_button);
@@ -208,7 +227,7 @@ impl Window {
         for section in [
             &[("_Paste", "win.paste"), ("_Undo", "win.undo")][..],
             &[("_Hidden Files", "win.hidden"), ("_Bookmark This Folder", "win.bookmark"), ("Open in _Terminal", "win.terminal")],
-            &[("New _Window", "win.window"), ("_About Files", "app.about")],
+            &[("New _Tab", "win.new-tab"), ("New _Window", "win.window"), ("_About Files", "app.about")],
         ] {
             let m = gio::Menu::new();
             section.iter().for_each(|(l, a)| m.append(Some(l), Some(a)));
@@ -246,9 +265,10 @@ impl Window {
         }
         let content = adw::ToolbarView::new();
         content.add_top_bar(&header);
+        content.add_top_bar(&tab_bar);
         content.add_top_bar(&search_bar);
         content.add_bottom_bar(&trash_bar);
-        content.set_content(Some(&toasts));
+        content.set_content(Some(&stage));
 
         let sidebar = gtk::ListBox::builder().build();
         sidebar.add_css_class("navigation-sidebar");
@@ -272,18 +292,19 @@ impl Window {
         search_bar.set_key_capture_widget(Some(&window));
 
         let w = Rc::new(Window {
-            window, selection, sidebar, search, pages, status, app: app.clone(), views, grid, columns, filter, filtered, empty, path, path_stack, path_bar, search_bar, trash_bar, split, jobs, toasts,
+            window, selection, sidebar, search, pages, status, app: app.clone(), views, grid, columns, filter, filtered, empty, path, path_stack, path_bar, tabs, tab: RefCell::default(), tab_menu: RefCell::default(), search_bar, trash_bar, split, jobs, toasts,
             thumbs: Rc::default(), settings: RefCell::new(settings), hidden,
-            place: RefCell::new(start.clone()), back: RefCell::default(), forward: RefCell::default(), wanted: RefCell::default(), trashed: RefCell::default(), open: RefCell::default(), undo: RefCell::default(), undo_toast: RefCell::default(), targets: RefCell::default(),
+            place: RefCell::new(Place::Folder(glib::home_dir())), back: RefCell::default(), forward: RefCell::default(), wanted: RefCell::default(), trashed: RefCell::default(), open: RefCell::default(), undo: RefCell::default(), undo_toast: RefCell::default(), targets: RefCell::default(),
             bookmarks: Bookmarks::open(&glib::user_config_dir()), searching: RefCell::default(), watches: RefCell::default(),
             side_title, shown, chooser: RefCell::default(), opening: Cell::new(false),
         });
         w.fill_views(&order);
         w.actions();
+        w.tab_actions();
         w.wire(&list_button, &overlay);
         w.wire_path(&path_scroll);
+        w.wire_tabs(&tab_bar);
         w.watch();
-        w.show(start);
         w.refresh_sidebar();
         w
     }
@@ -392,6 +413,12 @@ impl Window {
             w.menu(&c, x, y, true);
         });
         child.add_controller(click);
+        let (weak, it) = (Rc::downgrade(self), item.downgrade());
+        child.add_controller(self.middle_click(move || {
+            let i = it.upgrade()?.item().and_downcast::<gio::FileInfo>()?;
+            let p = items::path(&i).filter(|_| items::is_dir(&i) && weak.upgrade().is_some_and(|w| !w.is_trash()))?;
+            Some(Place::Folder(p))
+        }));
 
         let drag = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE).build();
         let (weak, it) = (Rc::downgrade(self), item.downgrade());
@@ -417,6 +444,19 @@ impl Window {
         }));
     }
 
+    /// Opens the place `to` gives in a tab behind this one.
+    fn middle_click(self: &Rc<Self>, to: impl Fn() -> Option<Place> + 'static) -> gtk::GestureClick {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
+        let weak = Rc::downgrade(self);
+        click.connect_released(move |g, _, _, _| {
+            if let (Some(w), Some(p)) = (weak.upgrade(), to()) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                w.open_tab(p, false);
+            }
+        });
+        click
+    }
+
     /// Files dropped here go to the folder `to` gives.
     fn drop_target(self: &Rc<Self>, to: impl Fn() -> Option<PathBuf> + 'static) -> gtk::DropTarget {
         let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
@@ -428,14 +468,18 @@ impl Window {
         t.connect_drop(move |t, v, _, _| {
             let (Some(w), Some(to), Ok(list)) = (weak.upgrade(), to(), v.get::<gdk::FileList>()) else { return false };
             let files: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
-            // within a disk things move; with Ctrl only copying is offered
-            let dev = |p: &Path| p.symlink_metadata().ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m));
-            let same = files.iter().all(|f| dev(f).is_some() && dev(f) == dev(&to));
-            let may_move = t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE));
-            w.spawn(move |w| async move { w.transfer(files, to, same && may_move).await });
+            // with Ctrl only copying is offered
+            w.dropped(files, to, t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE)));
             true
         });
         t
+    }
+
+    /// Within a disk things move.
+    fn dropped(self: &Rc<Self>, files: Vec<PathBuf>, to: PathBuf, may_move: bool) {
+        let dev = |p: &Path| p.symlink_metadata().ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+        let same = files.iter().all(|f| dev(f).is_some() && dev(f) == dev(&to));
+        self.spawn(move |w| async move { w.transfer(files, to, same && may_move).await });
     }
 
     fn menu(self: &Rc<Self>, at: &impl IsA<gtk::Widget>, x: f64, y: f64, on_item: bool) {
@@ -451,6 +495,9 @@ impl Window {
             (true, false) => add(&[("_Empty Trash…", "win.empty-trash")]),
             (false, true) => {
                 add(&[("_Open", "win.open"), ("Open _With…", "win.open-with")]);
+                if !self.selected_folders().is_empty() && self.chooser.borrow().is_none() {
+                    add(&[("Open in New Ta_b", "win.open-tab"), ("Open in New Wi_ndow", "win.open-window")]);
+                }
                 if self.is_searching() {
                     add(&[("Open _Folder", "win.reveal")]);
                 }
@@ -582,12 +629,15 @@ impl Window {
         self.window.add_controller(sides);
 
         let keep = RefCell::new(Some(self.clone()));
-        self.window.connect_destroy(move |_| {
+        // not "destroy": that waits for the last reference, and one is in here
+        self.window.connect_unrealize(move |_| {
             if let Some(w) = keep.take() {
                 w.searching.borrow().store(true, Relaxed);
                 w.watches.borrow_mut().drain(..).for_each(|m| {
                     m.cancel();
                 });
+                // after what is closing it is done
+                glib::idle_add_local_once(move || drop(w));
             }
         });
         let weak = Rc::downgrade(self);
@@ -665,6 +715,12 @@ impl Window {
         on("search", &["<Control>f"], |w| w.search_bar.set_search_mode(!w.search_bar.is_search_mode()));
         on("window", &["<Control>n"], |w| Window::new(&w.app, w.place.borrow().clone()).window.present());
         on("open", &[], |w| w.open_selected());
+        on("open-tab", &["<Control>Return"], |w| w.open_tabs());
+        on("open-window", &["<Shift>Return"], |w| {
+            for p in w.selected_folders() {
+                Window::new(&w.app, Place::Folder(p)).window.present();
+            }
+        });
         on("open-with", &[], |w| {
             let i = w.selected_infos();
             let Some(kind) = i.first().and_then(items::content_type) else { return };
@@ -801,7 +857,7 @@ impl Window {
             self.back.borrow_mut().push(old);
             self.forward.borrow_mut().clear();
         }
-        self.show(to);
+        self.show(to, None);
     }
 
     fn step(self: &Rc<Self>, back: bool) {
@@ -809,7 +865,7 @@ impl Window {
         let Some(p) = from.borrow_mut().pop() else { return };
         let old = self.place();
         to.borrow_mut().push(old.clone());
-        self.show(p);
+        self.show(p, None);
         // where you came from
         if let Place::Folder(d) = old {
             self.want(vec![d]);
@@ -824,17 +880,14 @@ impl Window {
         }
     }
 
-    fn show(self: &Rc<Self>, to: Place) {
+    /// `open` is that folder, when it was opened before.
+    fn show(self: &Rc<Self>, to: Place, open: Option<Rc<Folder>>) {
         self.place.replace(to.clone());
         self.wanted.borrow_mut().clear();
         self.search.set_text("");
         self.search_bar.set_search_mode(false);
-        let title = match &to {
-            Place::Folder(p) if *p == glib::home_dir() => "Home".to_string(),
-            Place::Folder(p) => places::name(p),
-            Place::Trash => "Trash".into(),
-        };
-        self.window.set_title(Some(&title));
+        self.window.set_title(Some(&tabs_ui::title(&to)));
+        self.name_tab();
         self.trash_bar.set_visible(to == Place::Trash);
         self.window.action_set_enabled("win.back", !self.back.borrow().is_empty());
         self.window.action_set_enabled("win.forward", !self.forward.borrow().is_empty());
@@ -845,7 +898,15 @@ impl Window {
         self.window.action_set_enabled("win.undo", self.undo.borrow().is_some());
         self.fill_path();
         self.mark_sidebar();
-        self.reload();
+        match open {
+            Some(f) => {
+                self.searching.borrow().store(true, Relaxed);
+                self.filtered.set_model(Some(&f.store));
+                self.open.replace(Some(f));
+                self.items_changed();
+            }
+            None => self.reload(),
+        }
     }
 
     fn reload(self: &Rc<Self>) {
@@ -978,6 +1039,12 @@ impl Window {
         self.selected_infos().iter().filter_map(items::path).collect()
     }
 
+    /// None when anything else is selected too.
+    fn selected_folders(&self) -> Vec<PathBuf> {
+        let s = self.selected_infos();
+        if self.is_trash() || !s.iter().all(items::is_dir) { Vec::new() } else { s.iter().filter_map(items::path).collect() }
+    }
+
     fn selection_changed(&self) {
         let s = self.selected_infos();
         let trash = self.is_trash();
@@ -985,6 +1052,9 @@ impl Window {
         for a in ["open", "open-with", "cut", "copy", "compress"] {
             self.window.action_set_enabled(&format!("win.{a}"), any && !trash);
         }
+        let folders = !self.selected_folders().is_empty() && self.chooser.borrow().is_none();
+        self.window.action_set_enabled("win.open-tab", folders);
+        self.window.action_set_enabled("win.open-window", folders);
         self.window.action_set_enabled("win.rename", s.len() == 1 && !trash);
         self.window.action_set_enabled("win.trash", any);
         self.window.action_set_enabled("win.delete", any);
@@ -1023,7 +1093,7 @@ impl Window {
         for i in &s {
             let (Some(p), Some(kind)) = (items::path(i), items::content_type(i)) else { continue };
             if items::is_dir(i) {
-                Window::new(&self.app, Place::Folder(p)).window.present();
+                self.open_tab(Place::Folder(p), false);
                 continue;
             }
             // programs are shown, never started: that is not what a click
@@ -1487,6 +1557,10 @@ impl Window {
                 }
                 Target::Mount(_) | Target::AddServer => {}
             }
+            if let Target::Go(p) = &target {
+                let p = p.clone();
+                row.add_controller(self.middle_click(move || Some(p.clone())));
+            }
             self.sidebar.append(&row);
             self.targets.borrow_mut().push(target);
         };
@@ -1640,10 +1714,8 @@ impl Window {
 
     fn eject(self: &Rc<Self>, d: places::Drive) {
         // not while we look at it
-        if let (Some(here), Some(m)) = (self.folder(), &d.mount) {
-            if here.starts_with(m) {
-                self.go(Place::Folder(glib::home_dir()));
-            }
+        if let Some(m) = &d.mount {
+            self.leave_below(m);
         }
         self.spawn(|w| async move {
             let device = OsStr::new(&d.device);
