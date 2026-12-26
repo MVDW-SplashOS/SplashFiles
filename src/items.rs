@@ -1,7 +1,7 @@
 //! The files as the views show them: icons, thumbnails, order.
 
 use crate::{newfile, remote};
-use gtk::{gdk, gdk_pixbuf, gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -87,12 +87,12 @@ pub fn by_name(a: &gio::FileInfo, b: &gio::FileInfo) -> gtk::Ordering {
     })
 }
 
-/// Small pictures of pictures, made two at a time.
+/// Small pictures of pictures and videos, made two at a time.
 #[derive(Default)]
 pub struct Thumbnails {
     /// by path: the time of the file, and None when it has no picture
     done: RefCell<HashMap<PathBuf, (i64, Option<gdk::Texture>)>>,
-    queue: RefCell<VecDeque<(PathBuf, i64, glib::WeakRef<gtk::Image>)>>,
+    queue: RefCell<VecDeque<(PathBuf, bool, i64, glib::WeakRef<gtk::Image>)>>,
     running: Cell<u32>,
 }
 
@@ -104,9 +104,8 @@ struct Pixels {
     alpha: bool,
 }
 
-fn load(p: &Path) -> Option<Pixels> {
-    let b = gdk_pixbuf::Pixbuf::from_file_at_scale(p, 256, 256, true).ok()?;
-    let b = b.apply_embedded_orientation().unwrap_or(b);
+fn load(p: &Path, video: bool, time: i64) -> Option<Pixels> {
+    let b = crate::thumbs::load(p, video, time)?;
     Some(Pixels { data: b.read_pixel_bytes().to_vec(), width: b.width(), height: b.height(), stride: b.rowstride() as usize, alpha: b.has_alpha() })
 }
 
@@ -124,7 +123,9 @@ impl Thumbnails {
         image.remove_css_class("thumbnail");
         let Some(p) = path(i) else { return };
         image.set_widget_name(&p.to_string_lossy());
-        if is_dir(i) || i.size() > MAX_PICTURE || remote::is_remote(&p) || !content_type(i).is_some_and(|t| t.starts_with("image/")) {
+        let is = |kind: &str| content_type(i).is_some_and(|t| t.starts_with(kind));
+        let video = is("video/");
+        if is_dir(i) || i.size() == 0 || remote::is_remote(&p) || !(video || is("image/") && i.size() <= MAX_PICTURE) {
             return;
         }
         let time = modified(i);
@@ -135,13 +136,13 @@ impl Thumbnails {
             }
             return;
         }
-        self.queue.borrow_mut().push_back((p, time, image.downgrade()));
+        self.queue.borrow_mut().push_back((p, video, time, image.downgrade()));
         self.next();
     }
 
     fn next(self: &Rc<Self>) {
         while self.running.get() < 2 {
-            let Some((p, time, image)) = self.queue.borrow_mut().pop_front() else { return };
+            let Some((p, video, time, image)) = self.queue.borrow_mut().pop_front() else { return };
             // scrolled away before its turn
             if image.upgrade().is_none_or(|i| i.widget_name().as_str() != p.to_string_lossy()) {
                 continue;
@@ -150,7 +151,7 @@ impl Thumbnails {
             let this = self.clone();
             glib::spawn_future_local(async move {
                 let q = p.clone();
-                let pixels = gio::spawn_blocking(move || load(&q)).await.ok().flatten();
+                let pixels = gio::spawn_blocking(move || load(&q, video, time)).await.ok().flatten();
                 let texture = pixels.map(|x| {
                     let f = if x.alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
                     gdk::MemoryTexture::new(x.width, x.height, f, &glib::Bytes::from_owned(x.data), x.stride).upcast::<gdk::Texture>()

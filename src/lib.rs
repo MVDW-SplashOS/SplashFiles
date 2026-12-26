@@ -8,6 +8,7 @@ pub mod newfile;
 pub mod ops;
 pub mod places;
 pub mod suggest;
+pub mod thumbs;
 pub mod trash;
 
 pub use splash_remote as remote;

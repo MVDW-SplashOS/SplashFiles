@@ -111,6 +111,8 @@ fn main() {
     std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
     std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
     adw::init().expect("a display");
+    std::env::set_var("XDG_CACHE_HOME", home.join(".cache"));
+    pictures(&home);
     // a picture to make small
     let pixels: Vec<u8> = (0..400 * 300).flat_map(|i| [(i % 400 * 255 / 400) as u8, (i / 400 * 255 / 300) as u8, 140]).collect();
     gdk::MemoryTexture::new(400, 300, gdk::MemoryFormat::R8g8b8, &glib::Bytes::from_owned(pixels), 1200).save_to_png(home.join("sunset.png")).unwrap();
@@ -649,4 +651,41 @@ fn find_toggle(w: &gtk::Widget, icon: &str) -> Option<gtk::ToggleButton> {
         c = x.next_sibling();
     }
     None
+}
+
+/// Each kind gets a small picture; what took long is kept.
+fn pictures(home: &Path) {
+    let dir = home.join(".pictures");
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |name: &str, args: &str| {
+        let p = dir.join(name);
+        assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i"]).args(args.split(' ')).arg(&p).status().unwrap().success());
+        p
+    };
+    let thumbs: Rc<splash_files::items::Thumbnails> = Rc::default();
+    let shows = |p: &Path| {
+        let i = gio::File::for_path(p).query_info(splash_files::items::ATTRIBUTES, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).unwrap();
+        i.set_attribute_object("standard::file", &gio::File::for_path(p));
+        let image = gtk::Image::new();
+        thumbs.show(&i, &image);
+        (0..200).any(|_| {
+            settle(50);
+            image.has_css_class("thumbnail")
+        }).then(|| image.paintable().unwrap()).map(|t| (t.intrinsic_width(), t.intrinsic_height()))
+    };
+    let kept = || std::fs::read_dir(home.join(".cache/thumbnails/large")).map_or(0, |d| d.count());
+    assert_eq!(shows(&make("photo.jpg", "testsrc2=s=640x360 -frames:v 1")), Some((256, 144)));
+    assert_eq!(kept(), 0);
+    // shorter and longer than where the still is from
+    let film = make("short: 1%d.mkv", "testsrc2=s=640x360:d=2 -c:v mpeg4");
+    assert_eq!(shows(&film), Some((256, 144)));
+    assert_eq!(shows(&make("tall.mp4", "testsrc2=s=180x320:r=5:d=30 -c:v mpeg4")), Some((144, 256)));
+    assert_eq!(kept(), 2);
+    // from what was kept, by a window that comes later
+    let time = std::os::unix::fs::MetadataExt::mtime(&film.metadata().unwrap());
+    assert!(splash_files::thumbs::load(&film, true, time).unwrap().option("tEXt::Thumb::URI").is_some());
+    let broken = dir.join("broken.mp4");
+    std::fs::write(&broken, "no film").unwrap();
+    assert!(splash_files::thumbs::load(&broken, true, 1).is_none());
+    assert_eq!(kept(), 2);
 }
