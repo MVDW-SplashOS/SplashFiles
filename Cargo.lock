@@ -607,13 +607,14 @@ dependencies = [
  "serde_json",
  "splash-remote",
  "splash-search-client",
+ "splash-tags",
  "splash-ui",
 ]
 
 [[package]]
 name = "splash-remote"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashKit#1006c795de55d191531ab396a358270f76d1d6b1"
+source = "git+https://github.com/MVDW-SplashOS/SplashKit#543817798e4581bcc74f8d22e1ad727696323146"
 dependencies = [
  "glib",
  "gtk4",
@@ -625,16 +626,27 @@ dependencies = [
 [[package]]
 name = "splash-search-client"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashSearch#2a3e135a8f63e2596cce391559cd07ce88bfaebe"
+source = "git+https://github.com/MVDW-SplashOS/SplashSearch#24708ad683dd75b9c4ce8b19279dc79f75423eff"
 dependencies = [
  "libc",
  "serde_json",
 ]
 
 [[package]]
+name = "splash-tags"
+version = "0.1.0"
+source = "git+https://github.com/MVDW-SplashOS/SplashKit#543817798e4581bcc74f8d22e1ad727696323146"
+dependencies = [
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "splash-search-client",
+]
+
+[[package]]
 name = "splash-ui"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashKit#1006c795de55d191531ab396a358270f76d1d6b1"
+source = "git+https://github.com/MVDW-SplashOS/SplashKit#543817798e4581bcc74f8d22e1ad727696323146"
 dependencies = [
  "glib",
  "gtk4",

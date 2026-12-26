@@ -28,6 +28,7 @@ GNOME Files (Nautilus). The code is new.
   folder in: `term` for a terminal here, `~/Projects code` for an app there,
   `ssh://me@host` to connect. Tab fills in, the arrows choose.
 - **Archives** through `bsdtar`: Extract and Compress.
+- Tags in the properties of a file: one's own, which stay with the file and which the search finds, and what a picture shows (SplashSearch).
 - Open With, properties with permissions, Open in Terminal.
 
 - **The file chooser of SplashOS**: apps that ask the desktop portal for

@@ -180,6 +180,9 @@ pub fn properties(parent: &impl IsA<gtk::Widget>, path: &Path, thumbs: &Rc<items
         }
     }
 
+    // (servers and cloud storage cannot keep them, the search does not read those of folders)
+    let tags = (!folder && path.exists() && !crate::remote::is_remote(path)).then(|| splash_tags::group(path, items::content_type(&i).is_some_and(|t| t.starts_with("image/"))));
+
     let access = adw::PreferencesGroup::builder().title("Permissions").build();
     if let Ok(m) = path.metadata() {
         let mine = std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == m.uid());
@@ -216,9 +219,13 @@ pub fn properties(parent: &impl IsA<gtk::Widget>, path: &Path, thumbs: &Rc<items
         }
     }
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_bottom(18).margin_start(12).margin_end(12).build();
-    for w in [image.upcast_ref::<gtk::Widget>(), name.upcast_ref(), facts.upcast_ref(), access.upcast_ref()] {
-        column.append(w);
+    column.append(&image);
+    column.append(&name);
+    column.append(&facts);
+    if let Some(t) = &tags {
+        column.append(t);
     }
+    column.append(&access);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).child(&column).build()));

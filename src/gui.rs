@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn startup(app: &adw::Application) {
-    ui::style(include_str!("style.css"));
+    ui::style(&[splash_tags::STYLE, include_str!("style.css")].concat());
     ui::about!(app, APP_ID, "Files");
     let a = app.clone();
     ui::action(app, app, "app", "quit", &["<Control>q"], move || a.windows().iter().for_each(|w| w.close()));

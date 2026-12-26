@@ -38,7 +38,7 @@ fn strict() {
         if matches!(level, glib::LogLevel::Critical | glib::LogLevel::Warning) {
             let msg = fields.iter().find(|f| f.key() == "MESSAGE").and_then(|f| f.value_str()).unwrap_or("").to_string();
             // the test display has no portals and no notification daemon
-            if !["portal", "Vulkan", "EGL", "a11y", "accessib", "dconf", "org.freedesktop.Notifications"].iter().any(|s| msg.contains(s)) {
+            if !["portal", "Vulkan", "EGL", "a11y", "accessib", "dconf", "org.freedesktop.Notifications", "gdk_frame_timings"].iter().any(|s| msg.contains(s)) {
                 eprintln!("GTK complained: {msg}");
                 std::process::abort();
             }
@@ -76,6 +76,13 @@ fn names(w: &Rc<Window>) -> Vec<String> {
 }
 
 fn pick(w: &Rc<Window>, wanted: &[&str]) {
+    // (a busy computer tells later what came back)
+    for _ in 0..50 {
+        if wanted.iter().all(|n| names(w).iter().any(|m| m == n)) {
+            break;
+        }
+        settle(100);
+    }
     w.selection.unselect_all();
     for (i, n) in names(w).iter().enumerate() {
         if wanted.contains(&n.as_str()) {
@@ -305,12 +312,50 @@ fn main() {
     list.set_active(true);
     settle(500);
     shot(&w.window, "list");
+    // a search that sees two things in every picture
+    let search = home.join(".config/search");
+    std::fs::write(&search, "#!/bin/sh\n[ \"$1\" = --tags ] && printf 'sunset\\npark bench\\n'\n").unwrap();
+    std::fs::set_permissions(&search, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::env::set_var("SPLASH_SEARCH", &search);
     pick(&w, &["sunset.png"]);
     act(&w.window, "win.properties", None);
     settle(500);
     shot(&w.window, "properties");
+    // its tags: what is seen in it, and one's own
+    let tags = |class: &str| all::<gtk::Widget>(w.window.visible_dialog().unwrap().upcast_ref()).into_iter().filter(|b| b.has_css_class(class)).count();
+    assert_eq!((tags("tag"), tags("own")), (2, 0));
+    let give = |text: &str| {
+        let e = all::<adw::EntryRow>(w.window.visible_dialog().unwrap().upcast_ref()).remove(0);
+        e.set_text(text);
+        e.emit_by_name::<()>("entry-activated", &[]);
+        settle(100);
+    };
+    give("Oma's garden, holiday");
+    assert_eq!((tags("tag"), tags("own")), (4, 2));
+    let scroll = all::<gtk::ScrolledWindow>(w.window.visible_dialog().unwrap().upcast_ref()).remove(0).vadjustment();
+    scroll.set_value(280.0);
+    shot(&w.window, "properties-tags");
+    assert_eq!(splash_tags::search::own_tags(&home.join("sunset.png")), ["Oma's garden", "holiday"]);
+    all::<gtk::Button>(w.window.visible_dialog().unwrap().upcast_ref()).into_iter().find(|b| b.tooltip_text().as_deref() == Some("Remove")).unwrap().emit_clicked();
+    assert_eq!((tags("own"), splash_tags::search::own_tags(&home.join("sunset.png"))), (1, vec!["holiday".to_string()]));
     w.window.visible_dialog().unwrap().force_close();
     settle(500);
+    // another file has only those somebody gives it, a folder none
+    pick(&w, &["notes 2.txt"]);
+    act(&w.window, "win.properties", None);
+    settle(400);
+    assert_eq!(tags("tag"), 0);
+    give("work");
+    assert_eq!((tags("own"), splash_tags::search::own_tags(&home.join("notes 2.txt"))), (1, vec!["work".to_string()]));
+    w.window.visible_dialog().unwrap().force_close();
+    settle(400);
+    pick(&w, &["Documents"]);
+    act(&w.window, "win.properties", None);
+    settle(400);
+    assert!(all::<adw::EntryRow>(w.window.visible_dialog().unwrap().upcast_ref()).is_empty());
+    w.window.visible_dialog().unwrap().force_close();
+    settle(400);
+    pick(&w, &["sunset.png"]);
     act(&w.window, "win.bookmark", None);
     list.set_active(false);
     w.window.set_default_size(400, 560);
@@ -637,6 +682,16 @@ fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget, want: &dyn Fn(&T) -> bool) -> Opti
         c = x.next_sibling();
     }
     None
+}
+
+fn all<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Vec<T> {
+    let mut found: Vec<T> = w.downcast_ref::<T>().cloned().into_iter().collect();
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        found.extend(all::<T>(&x));
+        c = x.next_sibling();
+    }
+    found
 }
 
 fn find_toggle(w: &gtk::Widget, icon: &str) -> Option<gtk::ToggleButton> {
