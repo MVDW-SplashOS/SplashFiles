@@ -612,7 +612,7 @@ dependencies = [
 [[package]]
 name = "splash-remote"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashKit#9f6b7e85c37b4b195a4755677ec95e0b6ff8de2a"
+source = "git+https://github.com/MVDW-SplashOS/SplashKit#1006c795de55d191531ab396a358270f76d1d6b1"
 dependencies = [
  "glib",
  "gtk4",
@@ -624,7 +624,7 @@ dependencies = [
 [[package]]
 name = "splash-ui"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashKit#9f6b7e85c37b4b195a4755677ec95e0b6ff8de2a"
+source = "git+https://github.com/MVDW-SplashOS/SplashKit#1006c795de55d191531ab396a358270f76d1d6b1"
 dependencies = [
  "glib",
  "gtk4",
