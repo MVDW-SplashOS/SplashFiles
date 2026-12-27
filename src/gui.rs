@@ -570,7 +570,9 @@ impl Window {
             let p = p.clone();
             glib::idle_add_local_once(move || p.unparent());
         });
-        p.popup();
+        // GTK only adds the lines between the sections once it is idle: opened
+        // before that, the menu is too low for them, and scrolls
+        glib::idle_add_local_once(move || p.popup());
     }
 
     // ---- wiring ----
