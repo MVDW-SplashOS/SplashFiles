@@ -149,6 +149,14 @@ fn main() {
     // folders first, numbers as numbers, no hidden files
     assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures", "Archive plan.md", "notes 2.txt", "notes 10.txt", "sunset.png"]);
     shot(&w.window, "grid");
+    w.selection.select_all();
+    shot(&w.window, "grid-selected");
+    let list = find_toggle(w.window.upcast_ref(), "view-list-symbolic").unwrap();
+    list.set_active(true);
+    settle(400);
+    shot(&w.window, "list-selected");
+    list.set_active(false);
+    w.selection.unselect_all();
     act(&w.window, "win.hidden", None);
     assert!(names(&w).len() > 8 && names(&w).contains(&".hidden".to_string()));
     act(&w.window, "win.hidden", None);
