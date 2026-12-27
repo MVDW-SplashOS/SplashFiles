@@ -444,6 +444,9 @@ impl Window {
             }
             let icon = s.widget().and_then(|c| c.first_child()).map(|c| gtk::WidgetPaintable::new(Some(&c)));
             s.set_icon(icon.as_ref(), 20, 20);
+            // GTK only sees Ctrl when it is pressed later
+            let copy = s.device().and_then(|d| d.seat().keyboard()).is_some_and(|k| k.modifier_state().contains(gdk::ModifierType::CONTROL_MASK));
+            s.set_actions(if copy { gdk::DragAction::COPY } else { gdk::DragAction::COPY | gdk::DragAction::MOVE });
             Some(provider(&w.selected(), false))
         });
         // GTK waits a tenth of a second before it drags: until then the
@@ -488,7 +491,24 @@ impl Window {
         let to = Rc::new(to);
         let f = to.clone();
         // nothing here: what is behind it gets the drop
-        t.connect_accept(move |_, d| f().is_some() && d.formats().contains_type(gdk::FileList::static_type()));
+        // on Wayland only what was answered last is left of it later, and GTK
+        // answers that it copies when it can choose
+        let offered = Rc::new(Cell::new(gdk::DragAction::empty()));
+        let o = offered.clone();
+        t.connect_accept(move |_, d| {
+            o.set(d.actions());
+            f().is_some() && d.formats().contains_type(gdk::FileList::static_type())
+        });
+        t.set_preload(true);
+        let f = to.clone();
+        let answer = move |t: &gtk::DropTarget, _: f64, _: f64| {
+            let files = t.value_as::<gdk::FileList>().map(|l| l.files().iter().filter_map(|f| f.path()).collect::<Vec<_>>());
+            let moves = files.zip(f()).is_none_or(|(files, to)| same_disk(&files, &to));
+            let (copy, all) = (gdk::DragAction::COPY, offered.get());
+            if all.contains(gdk::DragAction::MOVE) && (moves || !all.contains(copy)) { gdk::DragAction::MOVE } else { copy }
+        };
+        t.connect_enter(answer.clone());
+        t.connect_motion(answer);
         let weak = Rc::downgrade(self);
         t.connect_drop(move |t, v, _, _| {
             let (Some(w), Some(to), Ok(list)) = (weak.upgrade(), to(), v.get::<gdk::FileList>()) else { return false };
@@ -502,8 +522,7 @@ impl Window {
 
     /// Within a disk things move.
     fn dropped(self: &Rc<Self>, files: Vec<PathBuf>, to: PathBuf, may_move: bool) {
-        let dev = |p: &Path| p.symlink_metadata().ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m));
-        let same = files.iter().all(|f| dev(f).is_some() && dev(f) == dev(&to));
+        let same = same_disk(&files, &to);
         self.spawn(move |w| async move { w.transfer(files, to, same && may_move).await });
     }
 
@@ -1763,6 +1782,12 @@ fn count(n: usize) -> String {
 
 /// For the clipboard and dragging: GTK's list of files, and what other file
 /// managers use to say that they were cut.
+/// Are these on the disk of the folder `to`?
+fn same_disk(files: &[PathBuf], to: &Path) -> bool {
+    let dev = |p: &Path| p.symlink_metadata().ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+    files.iter().all(|f| dev(f).is_some() && dev(f) == dev(to))
+}
+
 fn provider(p: &[PathBuf], cut: bool) -> gdk::ContentProvider {
     let files: Vec<gio::File> = p.iter().map(gio::File::for_path).collect();
     let uris: Vec<String> = files.iter().map(|f| f.uri().into()).collect();
