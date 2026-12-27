@@ -96,6 +96,20 @@ fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| format!("<{e}>"))
 }
 
+/// The other computers of the account in the menu of a file.
+fn send_to(w: &Rc<Window>) {
+    use splash_link_client::{Computer, How};
+    assert!(w.send_menu().is_none());
+    let one = |id, name: &str, how| Computer { id, name: name.into(), how };
+    w.computers.replace(vec![one(4, "my_pc", How::Near), one(9, "Laptop", How::Away)]);
+    let m = w.send_menu().unwrap();
+    let label = |i| m.item_attribute_value(i, "label", None).unwrap().get::<String>().unwrap();
+    assert_eq!((m.n_items(), label(0).as_str(), label(1).as_str()), (2, "my__pc", "Laptop (Not Connected)"));
+    assert_eq!(m.item_attribute_value(1, "target", None).unwrap().get::<i64>(), Some(9));
+    assert!(w.window.lookup_action("send").is_some_and(|a| a.is_enabled()));
+    w.computers.replace(Vec::new());
+}
+
 fn main() {
     strict();
     let home = std::env::temp_dir().join(format!("splash-files-home-{}", std::process::id()));
@@ -130,6 +144,7 @@ fn main() {
     let w = Window::new(&app, Place::Folder(glib::home_dir()));
     w.window.present();
     settle(900);
+    send_to(&w);
     // "servers" or "files": one part, to run them at the same time
     let only = std::env::args().nth(1).unwrap_or_default();
     if only == "servers" {

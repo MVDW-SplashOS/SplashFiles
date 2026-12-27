@@ -129,6 +129,9 @@ pub struct Window {
     chooser: RefCell<Option<Rc<chooser_ui::State>>>,
     /// a server is being connected
     opening: Cell<bool>,
+    /// the other computers of the SplashOS account, for "Send To"
+    pub computers: Rc<RefCell<Vec<splash_link_client::Computer>>>,
+    link: Rc<RefCell<Option<splash_link_client::Watch>>>,
 }
 
 /// What a row of the sidebar leads to.
@@ -296,8 +299,9 @@ impl Window {
             thumbs: Rc::default(), settings: RefCell::new(settings), hidden,
             place: RefCell::new(Place::Folder(glib::home_dir())), back: RefCell::default(), forward: RefCell::default(), wanted: RefCell::default(), trashed: RefCell::default(), open: RefCell::default(), undo: RefCell::default(), undo_toast: RefCell::default(), targets: RefCell::default(),
             bookmarks: Bookmarks::open(&glib::user_config_dir()), searching: RefCell::default(), watches: RefCell::default(),
-            side_title, shown, chooser: RefCell::default(), opening: Cell::new(false),
+            side_title, shown, chooser: RefCell::default(), opening: Cell::new(false), computers: Rc::default(), link: Rc::default(),
         });
+        w.follow_computers();
         w.fill_views(&order);
         w.actions();
         w.tab_actions();
@@ -548,6 +552,11 @@ impl Window {
                 add(&[("Cu_t", "win.cut"), ("_Copy", "win.copy"), ("_Rename…", "win.rename")]);
                 let archive = matches!(one.as_slice(), [i] if items::content_type(i).is_some_and(|t| dialogs::archive_type(&t)));
                 add(&[if archive { ("E_xtract", "win.extract") } else { ("C_ompress…", "win.compress") }]);
+                if let Some(to) = self.send_menu() {
+                    let s = gio::Menu::new();
+                    s.append_submenu(Some("_Send To"), &to);
+                    m.append_section(None, &s);
+                }
                 add(&[("_Move to Trash", "win.trash"), ("_Properties", "win.properties")]);
             }
             (false, false) => {
@@ -809,6 +818,14 @@ impl Window {
         });
         on("extract", &[], |w| w.spawn(|w| async move { w.extract().await }));
         on("compress", &[], |w| w.spawn(|w| async move { w.compress().await }));
+        let send = gio::SimpleAction::new("send", Some(glib::VariantTy::INT64));
+        let weak = Rc::downgrade(self);
+        send.connect_activate(move |_, to| {
+            if let (Some(w), Some(to)) = (weak.upgrade(), to.and_then(|t| t.get::<i64>())) {
+                w.spawn(move |w| async move { w.send(to).await });
+            }
+        });
+        self.window.add_action(&send);
         on("terminal", &[], |w| {
             if let (Some(d), Some(t)) = (w.folder(), suggest::terminal_app()) {
                 suggest::open_in(&t, &d, &w.window);
@@ -1149,6 +1166,59 @@ impl Window {
                 Some(a) => dialogs::launch(&a, &files, &self.window),
                 None => return dialogs::open_with(&self.window, files.into(), &kind),
             }
+        }
+    }
+
+    // ---- the other computers of the account (SplashLink) ----
+
+    fn follow_computers(&self) {
+        let (all, link) = (self.computers.clone(), self.link.clone());
+        glib::spawn_future_local(async move {
+            let look = {
+                let all = Rc::downgrade(&all);
+                move || {
+                    let all = all.clone();
+                    glib::spawn_future_local(async move {
+                        let now = splash_link_client::state().await.computers;
+                        if let Some(all) = all.upgrade() {
+                            all.replace(now);
+                        }
+                    });
+                }
+            };
+            look();
+            link.replace(splash_link_client::watch(look).await);
+        });
+    }
+
+    /// None: there are no other computers, or what is selected is on a server.
+    pub fn send_menu(&self) -> Option<gio::Menu> {
+        let all = self.computers.borrow();
+        if all.is_empty() || self.chooser.borrow().is_some() {
+            return None;
+        }
+        let m = gio::Menu::new();
+        for c in all.iter() {
+            let away = c.how == splash_link_client::How::Away;
+            // (an underscore is no shortcut here)
+            let name = c.name.replace('_', "__");
+            let i = gio::MenuItem::new(Some(&if away { format!("{name} (Not Connected)") } else { name }), None);
+            i.set_action_and_target_value(Some("win.send"), Some(&c.id.to_variant()));
+            m.append_item(&i);
+        }
+        Some(m)
+    }
+
+    async fn send(self: &Rc<Self>, to: i64) {
+        let files = self.selected();
+        let Some(c) = self.computers.borrow().iter().find(|c| c.id == to).cloned() else { return };
+        if files.is_empty() {
+            return;
+        }
+        match splash_link_client::send(to, &files).await {
+            Ok(_) if c.how == splash_link_client::How::Away => self.say(&format!("Sent when {} is connected", c.name)),
+            Ok(_) => self.say(&format!("Sending to {}…", c.name)),
+            Err(e) => self.say(&e),
         }
     }
 

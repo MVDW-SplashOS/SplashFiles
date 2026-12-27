@@ -30,6 +30,7 @@ libc = "0.2"
 splash-remote = { git = "https://github.com/MVDW-SplashOS/SplashKit" }
 splash-search-client = { git = "https://github.com/MVDW-SplashOS/SplashSearch" }
 splash-tags = { git = "https://github.com/MVDW-SplashOS/SplashKit" }
+splash-link-client = { git = "https://github.com/MVDW-SplashOS/SplashLink" }
 splash-ui = { git = "https://github.com/MVDW-SplashOS/SplashKit" }
 
 [profile.release]
