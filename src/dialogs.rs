@@ -181,7 +181,7 @@ pub fn properties(parent: &impl IsA<gtk::Widget>, path: &Path, thumbs: &Rc<items
     }
 
     // (servers and cloud storage cannot keep them, the search does not read those of folders)
-    let tags = (!folder && path.exists() && !crate::remote::is_remote(path)).then(|| splash_tags::group(path, items::content_type(&i).is_some_and(|t| t.starts_with("image/"))));
+    let tags = (!folder && path.exists() && !crate::remote::is_remote(path)).then(|| splash_tags::group(path, items::content_type(&i).is_some_and(|t| t.starts_with("image/") || t.starts_with("video/"))));
 
     let access = adw::PreferencesGroup::builder().title("Permissions").build();
     if let Ok(m) = path.metadata() {
