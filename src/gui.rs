@@ -224,11 +224,12 @@ impl Window {
         let path_scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).child(&path).hexpand(true).build();
         // the end is what matters
         path_scroll.hadjustment().connect_changed(|a| a.set_value(a.upper()));
-        let path_bar = path_ui::PathBar::new();
         let path_stack = gtk::Stack::new();
+        let path_around = adw::Bin::builder().child(&path_stack).build();
+        let path_bar = path_ui::PathBar::new(&path_around);
         path_stack.add_named(&path_scroll, Some("buttons"));
         path_stack.add_named(&path_bar.entry, Some("entry"));
-        header.set_title_widget(Some(&path_stack));
+        header.set_title_widget(Some(&path_around));
         let menu = gio::Menu::new();
         let sort = gio::Menu::new();
         for (l, t) in [("_Name", "name"), ("_Size", "size"), ("_Modified", "modified")] {

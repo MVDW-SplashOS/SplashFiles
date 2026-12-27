@@ -13,6 +13,7 @@ pub struct PathBar {
     pub entry: gtk::Entry,
     pub popover: gtk::Popover,
     pub list: gtk::ListBox,
+    scroll: gtk::ScrolledWindow,
     shown: RefCell<Vec<Suggestion>>,
     /// which text the answer is for
     asked: Cell<u32>,
@@ -21,16 +22,19 @@ pub struct PathBar {
 }
 
 impl PathBar {
-    pub fn new() -> PathBar {
+    /// `around` is what the entry is in: the list hangs below that, as the entry
+    /// has no place yet at the moment it is shown. Not a stack: that never gets
+    /// done with being closed when it has a child that is no page.
+    pub fn new(around: &adw::Bin) -> PathBar {
         let entry = gtk::Entry::builder().hexpand(true).max_width_chars(56).placeholder_text("A folder, an app or a server").build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).can_focus(false).css_classes(["suggestions"]).build();
         // it never takes the keyboard: you go on typing
         let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(420).can_focus(false).child(&list).build();
         let popover = gtk::Popover::builder().autohide(false).has_arrow(false).can_focus(false).position(gtk::PositionType::Bottom).child(&scroll).css_classes(["suggestions"]).build();
-        popover.set_parent(&entry);
+        popover.set_parent(around);
         let p = popover.clone();
-        entry.connect_destroy(move |_| p.unparent());
-        PathBar { entry, popover, list, shown: RefCell::default(), asked: Cell::default(), quiet: Cell::default() }
+        around.connect_destroy(move |_| p.unparent());
+        PathBar { entry, popover, list, scroll, shown: RefCell::default(), asked: Cell::default(), quiet: Cell::default() }
     }
 
     fn set_text(&self, text: &str) {
@@ -99,6 +103,23 @@ impl Window {
             if let Some(s) = s {
                 w.act(s.act);
             }
+        });
+        // the list goes along with a window that changes size
+        let weak = Rc::downgrade(self);
+        self.window.connect_realize(move |w| {
+            let weak = weak.clone();
+            w.surface().into_iter().for_each(|s| {
+                let weak = weak.clone();
+                s.connect_layout(move |_, _, _| {
+                    let weak = weak.clone();
+                    // this comes before the widgets have their new places
+                    glib::idle_add_local_once(move || {
+                        if let Some(w) = weak.upgrade().filter(|w| w.path_bar.popover.is_visible()) {
+                            w.place_suggestions();
+                        }
+                    });
+                });
+            });
         });
         // the room beside the path
         let click = gtk::GestureClick::new();
@@ -183,6 +204,12 @@ impl Window {
         });
     }
 
+    /// As wide as the path bar, and right below it.
+    fn place_suggestions(&self) {
+        self.path_bar.popover.set_width_request(self.path_stack.width().max(300));
+        self.path_bar.popover.present();
+    }
+
     fn show_suggestions(self: &Rc<Self>, all: Vec<Suggestion>) {
         let bar = &self.path_bar;
         // away before the rows it is about go
@@ -195,12 +222,13 @@ impl Window {
             b.append(&gtk::Label::builder().label(&s.about).ellipsize(gtk::pango::EllipsizeMode::Start).xalign(1.0).hexpand(true).css_classes(["dim-label", "caption"]).build());
             bar.list.append(&gtk::ListBoxRow::builder().child(&b).can_focus(false).build());
         }
-        bar.popover.set_width_request(self.path_stack.width().max(300));
+        // room for a scrollbar makes a short list too high
+        bar.scroll.set_vscrollbar_policy(if all.len() > 10 { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
         let any = !all.is_empty();
         bar.shown.replace(all);
         if any && self.path_stack.visible_child_name().as_deref() == Some("entry") {
             bar.popover.popup();
-            bar.popover.present();
+            self.place_suggestions();
         } else {
             bar.popover.popdown();
         }

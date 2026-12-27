@@ -217,10 +217,12 @@ pub fn all(text: &str, found: &[Found], at: &(Option<PathBuf>, String), places: 
     let known: Vec<PathBuf> = places.iter().filter(|_| !out.is_empty()).map(|p| p.2.clone()).collect();
     for f in found.iter().filter(|f| !(plain && known.contains(&f.path))) {
         let name = f.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let of_file = || gio::content_type_get_icon(&gio::content_type_guess(Some(&name), &[]).0);
+        let of_file = || gio::content_type_get_symbolic_icon(&gio::content_type_guess(Some(&name), &[]).0);
         let act = if f.folder { Act::Go(f.path.clone()) } else { Act::Reveal(f.path.clone()) };
         let about = f.path.parent().map(short).unwrap_or_default();
-        out.push(Suggestion { icon: if f.folder { icon("folder") } else { of_file() }, title: name.clone(), about, text: Some(f.text.clone()), act });
+        // the drawings in color are dark lines at this size: these follow the text
+        let of_folder = || icon(places.iter().find(|p| p.2 == f.path).map_or("folder-symbolic", |p| &p.0));
+        out.push(Suggestion { icon: if f.folder { of_folder() } else { of_file() }, title: name.clone(), about, text: Some(f.text.clone()), act });
     }
     if let (Some(p), query) = (at.0.as_ref().filter(|_| with_apps), &at.1) {
         let folder = p.is_dir();

@@ -868,6 +868,17 @@ fn typing(w: &Rc<Window>, home: &Path) {
     act(&w.window, "win.location", None);
     settle(400);
     assert!(shows("entry") && bar.entry.text() == "~" && bar.popover.is_visible());
+    // below the path, also when it opens before the entry was ever drawn
+    let below = || {
+        let at = w.path_stack.compute_bounds(&w.window).unwrap();
+        let list = bar.popover.compute_bounds(&bar.popover).unwrap();
+        let popup = bar.popover.surface().and_downcast::<gdk::Popup>().unwrap();
+        let (dx, dy) = w.window.surface_transform();
+        let (x, y) = (popup.position_x() as f64 + bar.popover.surface_transform().0, popup.position_y() as f64 + bar.popover.surface_transform().1);
+        let (ax, ay) = (at.x() as f64 + dx, (at.y() + at.height()) as f64 + dy);
+        assert!((x - ax).abs() < 8.0 && (y - ay).abs() < 12.0 && (list.width() - at.width()).abs() < 8.0, "list at {x},{y} {list:?}, path at {ax},{ay} {at:?}");
+    };
+    below();
     // this folder in an app
     assert!(bar.titles().iter().any(|t| t == "Open in Zcode") && bar.titles().iter().any(|t| t == "Open in Zterm"), "{:?}", bar.titles());
     let type_in = |t: &str| {
