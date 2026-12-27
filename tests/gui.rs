@@ -882,7 +882,18 @@ fn pictures(home: &Path) {
     assert_eq!(kept(), 4);
     // from what was kept, by a window that comes later
     let time = std::os::unix::fs::MetadataExt::mtime(&film.metadata().unwrap());
-    assert!(splash_files::thumbs::load(&film, true, time).unwrap().option("tEXt::Thumb::URI").is_some());
+    assert!(splash_files::thumbs::load(&film, false, time).unwrap().option("tEXt::Thumb::URI").is_some());
+    // the edges of a film: dark, with light holes, at both sides the same, and not in what is kept
+    let row = |film_edges: bool, y: usize| {
+        let b = splash_files::thumbs::load(&film, film_edges, time).unwrap();
+        let (n, stride, w) = (b.n_channels() as usize, b.rowstride() as usize, b.width() as usize);
+        let line = b.read_pixel_bytes()[y * stride..][..w * n].to_vec();
+        line.chunks(n).map(|p| p[..3].to_vec()).collect::<Vec<_>>()
+    };
+    let (between, hole) = (row(true, 0), row(true, 12));
+    assert_eq!((&between[12], &between[243], &hole[12], &hole[243]), (&vec![26; 3], &vec![26; 3], &vec![232; 3], &vec![232; 3]));
+    assert_eq!(between[40..200], row(false, 0)[40..200]);
+    assert_ne!(between[12], row(false, 0)[12]);
     let broken = dir.join("broken.mp4");
     std::fs::write(&broken, "no film").unwrap();
     assert!(splash_files::thumbs::load(&broken, true, 1).is_none());

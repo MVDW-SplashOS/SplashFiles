@@ -3,7 +3,8 @@
 The SplashOS file manager, written in Rust with GTK 4 and libadwaita, after
 GNOME Files (Nautilus). The code is new.
 
-- **Grid and list**, small pictures of pictures, sorting, hidden files,
+- **Grid and list**, small pictures of pictures and videos (with the edges
+  of a film), sorting, hidden files,
   folders that keep themselves up to date.
 - **Copy and move** by clipboard (also with other file managers) and by
   dragging. Names that are taken are asked about before anything starts:
