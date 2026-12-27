@@ -32,6 +32,9 @@ GNOME Files (Nautilus). The code is new.
   folder in: `term` for a terminal here, `~/Projects code` for an app there,
   `ssh://me@host` to connect. Tab fills in, the arrows choose.
 - **Archives** through `bsdtar`: Extract and Compress.
+- **Share**, a button and in the menu of files: with a person or a group in
+  [Messages](https://github.com/MVDW-SplashOS/SplashMessages), when that is
+  installed.
 - **Send To** another computer of the SplashOS account, through
   [SplashLink](https://github.com/MVDW-SplashOS/SplashLink).
 - Tags in the properties of a file: one's own, which stay with the file and which the search finds, and what a picture shows (SplashSearch).

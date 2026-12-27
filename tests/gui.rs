@@ -267,6 +267,26 @@ fn looks(w: &Rc<Window>, home: &Path) {
     w.selection.unselect_all();
 }
 
+/// The Share button gives the files, and only files, to Messages.
+fn share(w: &Rc<Window>, home: &Path) {
+    let button = tip(w.window.upcast_ref(), "Share With a Person or Group").expect("the button");
+    let on = || button.is_visible() && button.is_sensitive();
+    pick(w, &["Documents", "notes 2.txt"]);
+    assert!(!on(), "a folder cannot be shared");
+    act(&w.window, "win.share", None);
+    settle(300);
+    assert!(!home.join(".shared").exists());
+    w.selection.unselect_all();
+    assert!(!on());
+    pick(w, &["notes 2.txt", "sunset.png"]);
+    assert!(on());
+    shot(&w.window, "share");
+    act(&w.window, "win.share", None);
+    settle(500);
+    assert_eq!(read(&home.join(".shared")), format!("--share\n{0}/notes 2.txt\n{0}/sunset.png\n", home.display()));
+    w.selection.unselect_all();
+}
+
 fn main() {
     strict();
     let home = std::env::temp_dir().join(format!("splash-files-home-{}", std::process::id()));
@@ -288,6 +308,10 @@ fn main() {
     std::env::set_var("HOME", &home);
     std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
     std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
+    // Messages only notes what it is asked
+    put(".bin/splash-messages", &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}/.shared'\n", home.display()));
+    std::fs::set_permissions(home.join(".bin/splash-messages"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:{}", home.join(".bin").display(), std::env::var("PATH").unwrap_or_default()));
     adw::init().expect("a display");
     std::env::set_var("XDG_CACHE_HOME", home.join(".cache"));
     pictures(&home);
@@ -329,6 +353,7 @@ fn main() {
     // folders first, numbers as numbers, no hidden files
     assert_eq!(names(&w), ["Documents", "Downloads", "Music", "Pictures", "Archive plan.md", "notes 2.txt", "notes 10.txt", "sunset.png"]);
     shot(&w.window, "grid");
+    share(&w, &home);
     w.selection.select_all();
     shot(&w.window, "grid-selected");
     let list = find_toggle(w.window.upcast_ref(), "view-list-symbolic").unwrap();

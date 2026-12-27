@@ -134,6 +134,13 @@ pub struct Window {
     link: Rc<RefCell<Option<splash_link_client::Watch>>>,
 }
 
+const MESSAGES: &str = "splash-messages";
+
+/// Is there an app that knows people and groups?
+fn can_share() -> bool {
+    glib::find_program_in_path(MESSAGES).is_some()
+}
+
 /// What a row of the sidebar leads to.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
@@ -252,6 +259,10 @@ impl Window {
         header.pack_end(&list_button);
         let search_button = gtk::ToggleButton::builder().icon_name("edit-find-symbolic").tooltip_text("Search").build();
         header.pack_end(&search_button);
+        let share_button = ui::icon_button("emblem-shared-symbolic", "Share With a Person or Group");
+        share_button.set_action_name(Some("win.share"));
+        share_button.set_visible(can_share());
+        header.pack_end(&share_button);
         let search = gtk::SearchEntry::builder().placeholder_text("Search in this folder").search_delay(200).hexpand(true).build();
         let search_bar = gtk::SearchBar::builder().child(&adw::Clamp::builder().maximum_size(460).child(&search).build()).build();
         search_bar.connect_entry(&search);
@@ -290,6 +301,10 @@ impl Window {
         // the path needs the room; Alt+Right and the menu's order remain
         narrow.add_setter(&steps[1], "visible", Some(&false.to_value()));
         narrow.add_setter(&list_button, "visible", Some(&false.to_value()));
+        if can_share() {
+            // (it is in the menu of a file too)
+            narrow.add_setter(&share_button, "visible", Some(&false.to_value()));
+        }
         window.add_breakpoint(narrow);
         // typing anywhere searches
         search_bar.set_key_capture_widget(Some(&window));
@@ -555,9 +570,14 @@ impl Window {
                     add(&[("Color and _Icon…", "win.folder-look")]);
                 }
                 add(&[if archive { ("E_xtract", "win.extract") } else { ("C_ompress…", "win.compress") }]);
+                let s = gio::Menu::new();
+                if self.shareable() {
+                    s.append(Some("S_hare…"), Some("win.share"));
+                }
                 if let Some(to) = self.send_menu() {
-                    let s = gio::Menu::new();
                     s.append_submenu(Some("_Send To"), &to);
+                }
+                if s.n_items() > 0 {
                     m.append_section(None, &s);
                 }
                 add(&[("_Move to Trash", "win.trash"), ("_Properties", "win.properties")]);
@@ -820,6 +840,7 @@ impl Window {
                 dialogs::properties(&w.window, &p, &w.thumbs);
             }
         });
+        on("share", &[], |w| w.share());
         on("extract", &[], |w| w.spawn(|w| async move { w.extract().await }));
         on("compress", &[], |w| w.spawn(|w| async move { w.compress().await }));
         let send = gio::SimpleAction::new("send", Some(glib::VariantTy::INT64));
@@ -1125,6 +1146,7 @@ impl Window {
         self.window.action_set_enabled("win.folder-look", folders && !self.own_folders().is_empty());
         self.window.action_set_enabled("win.rename", s.len() == 1 && !trash);
         self.window.action_set_enabled("win.trash", any);
+        self.window.action_set_enabled("win.share", self.shareable());
         self.window.action_set_enabled("win.delete", any);
         self.window.action_set_enabled("win.restore", any && trash);
         let text = match s.as_slice() {
@@ -1224,6 +1246,34 @@ impl Window {
             Ok(_) if c.how == splash_link_client::How::Away => self.say(&format!("Sent when {} is connected", c.name)),
             Ok(_) => self.say(&format!("Sending to {}…", c.name)),
             Err(e) => self.say(&e),
+        }
+    }
+
+    // ---- people and groups (SplashMessages) ----
+
+    /// Files, and no folders: chats do not take those.
+    fn shareable(&self) -> bool {
+        let s = self.selected_infos();
+        can_share() && !s.is_empty() && !s.iter().any(items::is_dir) && !self.is_trash() && self.chooser.borrow().is_none()
+    }
+
+    /// Messages asks to whom, and has the files ready in that chat.
+    fn share(&self) {
+        if !self.shareable() {
+            return;
+        }
+        let context = WidgetExt::display(&self.window).app_launch_context();
+        let mut c = std::process::Command::new(MESSAGES);
+        c.arg("--share").args(self.selected());
+        // its window may come to the front
+        let app = gio::DesktopAppInfo::new("com.splashos.Messages.desktop");
+        if let Some(t) = app.and_then(|a| context.startup_notify_id(Some(&a), &[])) {
+            c.env("XDG_ACTIVATION_TOKEN", &t).env("DESKTOP_STARTUP_ID", &t);
+        }
+        match c.spawn() {
+            // (a first one stays: it is the app)
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(e) => self.say(&format!("Messages did not start: {}", ops::explain(&e))),
         }
     }
 
