@@ -110,6 +110,163 @@ fn send_to(w: &Rc<Window>) {
     w.computers.replace(Vec::new());
 }
 
+/// The widget with this tooltip.
+fn tip(w: &gtk::Widget, text: &str) -> Option<gtk::Widget> {
+    if w.tooltip_text().as_deref() == Some(text) {
+        return Some(w.clone());
+    }
+    let mut next = w.first_child();
+    while let Some(c) = next {
+        if let Some(found) = tip(&c, text) {
+            return Some(found);
+        }
+        next = c.next_sibling();
+    }
+    None
+}
+
+/// Folders with a color and an icon.
+fn looks(w: &Rc<Window>, home: &Path) {
+    use splash_folder::{Look, Mark};
+    let dialog = |w: &Rc<Window>| w.window.visible_dialog().expect("a dialog");
+    let press = |w: &Rc<Window>, text: &str| {
+        let b = tip(dialog(w).upcast_ref(), text).unwrap_or_else(|| panic!("no {text}"));
+        b.downcast::<gtk::ToggleButton>().unwrap().emit_clicked();
+        settle(60);
+    };
+    let look = |name: &str| Look::read(&home.join(name));
+    // the pictures of folders in the window that are not those of the theme
+    fn drawn(w: &gtk::Widget) -> usize {
+        let mut n = w.downcast_ref::<gtk::Image>().filter(|i| i.is_mapped()).and_then(|i| i.paintable()).is_some_and(|p| p.is::<splash_folder::Folder>()) as usize;
+        let mut next = w.first_child();
+        while let Some(c) = next {
+            n += drawn(&c);
+            next = c.next_sibling();
+        }
+        n
+    }
+    pick(w, &["Documents", "notes 2.txt"]);
+    let _ = gtk::prelude::WidgetExt::activate_action(&w.window, "win.folder-look", None);
+    settle(300);
+    assert!(w.window.visible_dialog().is_none(), "a file has no color");
+
+    // two at once; the one that is changed only partly keeps the rest
+    Look { color: None, mark: Some(Mark::Icon("moon")) }.write(&home.join("Music")).unwrap();
+    settle(400);
+    assert_eq!(drawn(w.pages.upcast_ref()), 1);
+    pick(w, &["Documents", "Music"]);
+    act(&w.window, "win.folder-look", None);
+    settle(500);
+    shot(&w.window, "look-plain");
+    press(w, "Red");
+    assert_eq!((look("Documents"), look("Music")), (Look { color: Some("red"), mark: None }, Look { color: Some("red"), mark: Some(Mark::Icon("moon")) }));
+    // pressed again: still red
+    press(w, "Red");
+    assert_eq!(look("Documents").color, Some("red"));
+    dialog(w).force_close();
+    settle(700);
+    let mut s = w.selected();
+    s.sort();
+    assert_eq!(s, [home.join("Documents"), home.join("Music")], "they are still selected");
+    assert_eq!(drawn(w.pages.upcast_ref()), 2);
+
+    pick(w, &["Pictures"]);
+    act(&w.window, "win.folder-look", None);
+    settle(500);
+    press(w, "Purple");
+    press(w, "Star");
+    assert_eq!(look("Pictures"), Look { color: Some("purple"), mark: Some(Mark::Icon("star")) });
+    shot(&w.window, "look");
+    let emoji = |w: &gtk::Widget| {
+        let mut all = vec![w.clone()];
+        while let Some(x) = all.pop() {
+            if let Some(p) = x.downcast_ref::<gtk::MenuButton>().and_then(|m| m.popover()).filter(|p| p.is::<gtk::EmojiChooser>()) {
+                return p;
+            }
+            let mut next = x.first_child();
+            while let Some(c) = next {
+                next = c.next_sibling();
+                all.push(c);
+            }
+        }
+        panic!("no emoji")
+    };
+    emoji(dialog(w).upcast_ref()).emit_by_name::<()>("emoji-picked", &[&"🎸"]);
+    settle(100);
+    assert_eq!(look("Pictures").mark, Some(Mark::Emoji("🎸".into())));
+    shot(&w.window, "look-emoji");
+    dialog(w).force_close();
+    settle(600);
+    shot(&w.window, "looks");
+    find_toggle(w.window.upcast_ref(), "view-list-symbolic").unwrap().set_active(true);
+    settle(400);
+    shot(&w.window, "looks-list");
+    find_toggle(w.window.upcast_ref(), "view-list-symbolic").unwrap().set_active(false);
+
+    // a new name and a copy keep it
+    std::fs::rename(home.join("Pictures"), home.join("Photos")).unwrap();
+    settle(500);
+    pick(w, &["Photos"]);
+    act(&w.window, "win.copy", None);
+    w.go(Place::Folder(home.join("Downloads")));
+    settle(300);
+    act(&w.window, "win.paste", None);
+    settle(700);
+    assert_eq!(look("Downloads/Photos"), Look { color: Some("purple"), mark: Some(Mark::Emoji("🎸".into())) });
+    assert_eq!(drawn(w.pages.upcast_ref()), 1);
+
+    // found ones follow too
+    w.go(Place::Folder(home.to_path_buf()));
+    settle(300);
+    std::env::set_var("SPLASH_SEARCH", "/nowhere/splash-search");
+    act(&w.window, "win.search", None);
+    w.search.set_text("deep");
+    settle(700);
+    pick(w, &["deep"]);
+    act(&w.window, "win.folder-look", None);
+    settle(400);
+    press(w, "Green");
+    dialog(w).force_close();
+    settle(700);
+    assert_eq!((names(w), drawn(w.pages.upcast_ref()), w.selected().len()), (vec!["deep".to_string()], 1, 1));
+    act(&w.window, "win.search", None);
+    settle(300);
+
+    // one that may not be changed says so (root may do everything)
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m| std::fs::set_permissions(home.join("Photos"), std::fs::Permissions::from_mode(m)).unwrap();
+    w.go(Place::Folder(home.to_path_buf()));
+    settle(300);
+    if std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap() != 0 {
+        mode(0o555);
+        pick(w, &["Photos"]);
+        act(&w.window, "win.folder-look", None);
+        settle(400);
+        press(w, "Red");
+        shot(&w.window, "look-refused");
+        assert_eq!(look("Photos").color, Some("purple"));
+        dialog(w).force_close();
+        settle(500);
+        mode(0o755);
+    }
+
+    // back to how it was
+    std::fs::remove_dir_all(home.join("Downloads/Photos")).unwrap();
+    std::fs::rename(home.join("Photos"), home.join("Pictures")).unwrap();
+    settle(500);
+    pick(w, &["Documents", "Music", "Pictures"]);
+    act(&w.window, "win.folder-look", None);
+    settle(400);
+    tip(dialog(w).upcast_ref(), "Back to the standard folder").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    settle(100);
+    assert!(["Documents", "Music", "Pictures"].iter().all(|n| look(n).is_plain()));
+    dialog(w).force_close();
+    settle(700);
+    assert_eq!(drawn(w.pages.upcast_ref()), 0);
+    Look::default().write(&home.join("Documents/deep")).unwrap();
+    w.selection.unselect_all();
+}
+
 fn main() {
     strict();
     let home = std::env::temp_dir().join(format!("splash-files-home-{}", std::process::id()));
@@ -145,13 +302,21 @@ fn main() {
     w.window.present();
     settle(900);
     send_to(&w);
-    // "servers" or "files": one part, to run them at the same time
+    // "servers", "looks", "tabs" or "files": one part, to run them at the same time
     let only = std::env::args().nth(1).unwrap_or_default();
     if only == "servers" {
         servers(&w, &home);
         w.window.destroy();
         let _ = std::fs::remove_dir_all(home);
         return println!("gui: servers passed");
+    }
+    if only != "files" && only != "tabs" {
+        looks(&w, &home);
+    }
+    if only == "looks" {
+        w.window.destroy();
+        let _ = std::fs::remove_dir_all(home);
+        return println!("gui: looks passed");
     }
     if only != "files" {
         tabs(&app, &home);

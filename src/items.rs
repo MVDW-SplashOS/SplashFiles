@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::icon,standard::content-type,time::modified";
+pub const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::icon,standard::content-type,time::modified,xattr::splashos.folder";
 
 /// Of files far away: their kind by the name, without reading each of them.
 const REMOTE: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,standard::fast-content-type,time::modified";
@@ -116,7 +116,10 @@ impl Thumbnails {
         // the icon GLib gives an empty file says nothing
         let known = i.has_attribute("standard::icon");
         let icon = if !known || (i.size() == 0 && !is_dir(i)) { content_type(i).map(|t| gio::content_type_get_icon(&t)) } else { i.icon() };
+        let look = splash_folder::Look::of(i);
         match icon {
+            // a color and an icon somebody gave it
+            icon if !look.is_plain() => image.set_paintable(Some(&splash_folder::Folder::new(&look, icon, image))),
             Some(icon) => image.set_from_gicon(&icon),
             None => image.set_icon_name(Some("text-x-generic")),
         }

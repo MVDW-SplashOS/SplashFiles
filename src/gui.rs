@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn startup(app: &adw::Application) {
-    ui::style(&[splash_tags::STYLE, include_str!("style.css")].concat());
+    ui::style(&[splash_tags::STYLE, splash_folder::STYLE, include_str!("style.css")].concat());
     ui::about!(app, APP_ID, "Files");
     let a = app.clone();
     ui::action(app, app, "app", "quit", &["<Control>q"], move || a.windows().iter().for_each(|w| w.close()));
@@ -551,6 +551,9 @@ impl Window {
                 }
                 add(&[("Cu_t", "win.cut"), ("_Copy", "win.copy"), ("_Rename…", "win.rename")]);
                 let archive = matches!(one.as_slice(), [i] if items::content_type(i).is_some_and(|t| dialogs::archive_type(&t)));
+                if !self.own_folders().is_empty() && self.chooser.borrow().is_none() {
+                    add(&[("Color and _Icon…", "win.folder-look")]);
+                }
                 add(&[if archive { ("E_xtract", "win.extract") } else { ("C_ompress…", "win.compress") }]);
                 if let Some(to) = self.send_menu() {
                     let s = gio::Menu::new();
@@ -790,6 +793,7 @@ impl Window {
         on("copy", &["<Control>c"], |w| w.copy(false));
         on("paste", &["<Control>v"], |w| w.spawn(|w| async move { w.paste().await }));
         on("rename", &["F2"], |w| w.spawn(|w| async move { w.rename().await }));
+        on("folder-look", &[], |w| w.folder_look());
         on("new-folder", &["<Control><Shift>n"], |w| w.spawn(|w| async move { w.new_folder().await }));
         let new = gio::SimpleAction::new("new", Some(glib::VariantTy::STRING));
         let weak = Rc::downgrade(self);
@@ -1118,6 +1122,7 @@ impl Window {
         let folders = !self.selected_folders().is_empty() && self.chooser.borrow().is_none();
         self.window.action_set_enabled("win.open-tab", folders);
         self.window.action_set_enabled("win.open-window", folders);
+        self.window.action_set_enabled("win.folder-look", folders && !self.own_folders().is_empty());
         self.window.action_set_enabled("win.rename", s.len() == 1 && !trash);
         self.window.action_set_enabled("win.trash", any);
         self.window.action_set_enabled("win.delete", any);
@@ -1358,6 +1363,41 @@ impl Window {
             }
             Err(e) => dialogs::failed(&self.window, "The Name Did Not Change", &[ops::explain(&e)]),
         }
+    }
+
+    /// Selected folders that can keep how they look.
+    fn own_folders(&self) -> Vec<PathBuf> {
+        let mut f = self.selected_folders();
+        if f.iter().any(|p| remote::is_remote(p)) {
+            f.clear();
+        }
+        f
+    }
+
+    /// Choose a color and an icon for the selected folders.
+    fn folder_look(self: &Rc<Self>) {
+        let folders = self.own_folders();
+        let (weak, f) = (Rc::downgrade(self), folders.clone());
+        splash_folder::customize(&self.window, folders, move || {
+            let (weak, f) = (weak.clone(), f.clone());
+            // the folder that is shown follows by itself, a little later;
+            // what a search found does not
+            glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                let Some(w) = weak.upgrade() else { return };
+                if let Some(store) = w.filtered.model().and_downcast::<gio::ListStore>().filter(|_| w.is_searching()) {
+                    for n in 0..store.n_items() {
+                        let p = store.item(n).and_downcast::<gio::FileInfo>().and_then(|i| items::path(&i)).filter(|p| f.contains(p));
+                        if let Some(i) = p.and_then(|p| items::info(&p)) {
+                            store.splice(n, 1, &[i]);
+                        }
+                    }
+                }
+                // new items are not selected any more
+                if w.selected().is_empty() && f.iter().all(|p| p.exists()) {
+                    w.want(f);
+                }
+            });
+        });
     }
 
     async fn new_folder(self: &Rc<Self>) {

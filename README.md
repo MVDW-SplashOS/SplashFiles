@@ -35,6 +35,11 @@ GNOME Files (Nautilus). The code is new.
 - **Send To** another computer of the SplashOS account, through
   [SplashLink](https://github.com/MVDW-SplashOS/SplashLink).
 - Tags in the properties of a file: one's own, which stay with the file and which the search finds, and what a picture shows (SplashSearch).
+- **Colors and icons for folders**: right click › Color and Icon. A color, and an
+  icon or an emoji on the front. The folder itself keeps it (the extended
+  attribute `user.splashos.folder`), so it stays when the folder is renamed,
+  moved or copied, and the desktop shows it too. Not on servers, cloud storage
+  and drives that cannot keep it (FAT).
 - Open With, properties with permissions, Open in Terminal.
 
 - **The file chooser of SplashOS**: apps that ask the desktop portal for
@@ -143,7 +148,7 @@ env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test --test gui
 ```
 
 The part with servers starts one of rclone on this computer; it is skipped
-without rclone. `gui` takes `files` or `servers` to run only that part.
+without rclone. `gui` takes `files`, `looks`, `tabs` or `servers` to run only that part.
 
 The GUI test opens the real window; without unsetting `WAYLAND_DISPLAY` it
 would open on your own desktop. `SPLASH_SHOTS=<dir>` saves pictures of it.
